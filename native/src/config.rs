@@ -93,6 +93,8 @@ pub struct Settings {
     pub noise_scene: Option<usize>,
     /// The first-run "how the dials work" guide has been dismissed.
     pub knob_guide_seen: bool,
+    /// Play the short piano chime at launch (still silenced by `sound_on`).
+    pub startup_sound: bool,
     /// The main window's sections, top to bottom, by key (see `MODULES` in
     /// main.rs). Keys missing here are appended in their default order.
     pub module_order: Vec<String>,
@@ -143,6 +145,7 @@ impl Default for Settings {
             light_order: Vec::new(),
             collapsed: Vec::new(),
             groups: Vec::new(),
+            startup_sound: true,
         }
     }
 }
@@ -214,6 +217,10 @@ impl Settings {
                     .collect()
             })
             .unwrap_or_default();
+        s.startup_sound = v
+            .get("startup_sound")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         s
     }
 
@@ -240,6 +247,7 @@ impl Settings {
             "groups": self.groups.iter()
                 .map(|g| json!({ "name": g.name, "ids": g.ids }))
                 .collect::<Vec<_>>(),
+            "startup_sound": self.startup_sound,
         });
         let _ = std::fs::write(
             Settings::path(),

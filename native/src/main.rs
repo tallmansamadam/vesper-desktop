@@ -28,6 +28,7 @@ mod screen;
 mod single;
 mod skin;
 mod splash;
+mod startup_sound;
 mod system;
 mod theme;
 mod util;
@@ -515,6 +516,9 @@ impl VesperApp {
         saved.apply_noise(&mut app.noise);
         app.audio.set_enabled(app.sound_on);
         app.apply_audio_gains();
+        if saved.sound_on && saved.startup_sound {
+            startup_sound::play(&root.join("audio"), saved.volume);
+        }
         app.driver.speed_milli.store(
             (app.speed_ui * 10.0) as u32,
             std::sync::atomic::Ordering::Relaxed,
