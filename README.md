@@ -71,6 +71,11 @@ gitignored.
 - **Screen sync** — samples your screen and drives the lights to complement or
   augment it, with eased colour transitions.
 - **Audio ambience** per scene (synth + real recordings).
+- **Startup chime**: a short piano jingle under the splash. It follows the
+  sound toggle and master volume, and `"startup_sound": false` in
+  `settings.json` turns it off on its own. The clip is "SF_Piano Logo Aqua_C"
+  by SoundFlakes ([freesound.org/s/740370](https://freesound.org/s/740370/)),
+  CC BY 4.0, trimmed; see [CREDITS.md](CREDITS.md).
 - **VST-style knobs** everywhere; double-click any knob to reset it.
 
 ## Layout

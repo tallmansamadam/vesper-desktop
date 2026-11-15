@@ -93,6 +93,8 @@ pub struct Settings {
     pub noise_scene: Option<usize>,
     /// The first-run "how the dials work" guide has been dismissed.
     pub knob_guide_seen: bool,
+    /// Play the short piano chime at launch (still silenced by `sound_on`).
+    pub startup_sound: bool,
 }
 
 impl Default for Settings {
@@ -113,6 +115,7 @@ impl Default for Settings {
             noise_levels: vec![0.0; noise::N],
             noise_scene: None,
             knob_guide_seen: false,
+            startup_sound: true,
         }
     }
 }
@@ -167,6 +170,10 @@ impl Settings {
             .get("knob_guide_seen")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        s.startup_sound = v
+            .get("startup_sound")
+            .and_then(Value::as_bool)
+            .unwrap_or(true);
         s
     }
 
@@ -187,6 +194,7 @@ impl Settings {
             "noise_levels": self.noise_levels,
             "noise_scene": self.noise_scene,
             "knob_guide_seen": self.knob_guide_seen,
+            "startup_sound": self.startup_sound,
         });
         let _ = std::fs::write(
             Settings::path(),
