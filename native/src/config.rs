@@ -93,6 +93,32 @@ pub struct Settings {
     pub noise_scene: Option<usize>,
     /// The first-run "how the dials work" guide has been dismissed.
     pub knob_guide_seen: bool,
+    /// The main window's sections, top to bottom, by key (see `MODULES` in
+    /// main.rs). Keys missing here are appended in their default order.
+    pub module_order: Vec<String>,
+    /// Lights in the order the user dragged them into, by id. Lights not
+    /// listed follow in the usual vendor/name order.
+    pub light_order: Vec<String>,
+    /// Keys of everything folded shut: sections, light cards ("light:<id>")
+    /// and group cards ("group:<name>").
+    pub collapsed: Vec<String>,
+    /// Named sets of lights driven as one.
+    pub groups: Vec<LightGroup>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LightGroup {
+    pub name: String,
+    /// Member light ids. Members that aren't on the network right now are
+    /// kept, so a group survives a bulb being unplugged.
+    pub ids: Vec<String>,
+}
+
+fn strings(v: &Value, key: &str) -> Vec<String> {
+    v.get(key)
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
 }
 
 impl Default for Settings {
@@ -113,6 +139,10 @@ impl Default for Settings {
             noise_levels: vec![0.0; noise::N],
             noise_scene: None,
             knob_guide_seen: false,
+            module_order: Vec::new(),
+            light_order: Vec::new(),
+            collapsed: Vec::new(),
+            groups: Vec::new(),
         }
     }
 }
@@ -167,6 +197,23 @@ impl Settings {
             .get("knob_guide_seen")
             .and_then(Value::as_bool)
             .unwrap_or(false);
+        s.module_order = strings(&v, "module_order");
+        s.light_order = strings(&v, "light_order");
+        s.collapsed = strings(&v, "collapsed");
+        s.groups = v
+            .get("groups")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(|g| {
+                        Some(LightGroup {
+                            name: g.get("name")?.as_str()?.to_string(),
+                            ids: strings(g, "ids"),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         s
     }
 
@@ -187,6 +234,12 @@ impl Settings {
             "noise_levels": self.noise_levels,
             "noise_scene": self.noise_scene,
             "knob_guide_seen": self.knob_guide_seen,
+            "module_order": self.module_order,
+            "light_order": self.light_order,
+            "collapsed": self.collapsed,
+            "groups": self.groups.iter()
+                .map(|g| json!({ "name": g.name, "ids": g.ids }))
+                .collect::<Vec<_>>(),
         });
         let _ = std::fs::write(
             Settings::path(),

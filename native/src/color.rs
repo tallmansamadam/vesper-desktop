@@ -56,3 +56,35 @@ pub fn hsbk_to_rgb(h: u16, s: u16, b: u16) -> (u8, u8, u8) {
     );
     ((r * 255.0) as u8, (g * 255.0) as u8, (bl * 255.0) as u8)
 }
+
+/// Approximate colour of black-body white at `kelvin` (Tanner Helland's
+/// fit), so a "white" bulb shows as candle-amber or daylight-blue on screen.
+pub fn kelvin_to_rgb(kelvin: u16) -> (u8, u8, u8) {
+    let t = (kelvin.clamp(1000, 12000) as f32) / 100.0;
+    let r = if t <= 66.0 { 255.0 } else { 329.7 * (t - 60.0).powf(-0.1332) };
+    let g = if t <= 66.0 {
+        99.47 * t.ln() - 161.12
+    } else {
+        288.12 * (t - 60.0).powf(-0.0755)
+    };
+    let b = if t >= 66.0 {
+        255.0
+    } else if t <= 19.0 {
+        0.0
+    } else {
+        138.52 * (t - 10.0).ln() - 305.04
+    };
+    let c = |x: f32| x.clamp(0.0, 255.0) as u8;
+    (c(r), c(g), c(b))
+}
+
+/// What a light looks like, ignoring brightness: its hue at its saturation,
+/// blended toward its white temperature as saturation falls.
+pub fn display_rgb(h: u16, s: u16, kelvin: u16) -> (u8, u8, u8) {
+    let (hr, hg, hb) = hsbk_to_rgb(h, s, 65535);
+    let (wr, wg, wb) = kelvin_to_rgb(kelvin);
+    let f = s as f32 / 65535.0;
+    let m = |w: u8, c: u8| (w as f32 + (c as f32 - w as f32) * f) as u8;
+    // At full saturation the hue wins outright; at zero it's pure kelvin.
+    (m(wr, hr), m(wg, hg), m(wb, hb))
+}

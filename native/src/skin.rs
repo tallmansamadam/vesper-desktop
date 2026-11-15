@@ -53,20 +53,52 @@ pub fn hgrad_multi(rect: Rect, colors: &[Color32]) -> Shape {
 /// A vertically-shaded filled disc (top lighter, bottom darker) as a triangle
 /// fan - a round metallic bezel that leaves the corners transparent so it
 /// blends into whatever is behind it, unlike the square [`vgrad`].
+///
+/// Meshes aren't anti-aliased by egui (only its own shapes are), so the rim
+/// gets a one-pixel feather: an outer ring of vertices fading to transparent.
+/// Without it small discs - the colour dots especially - look stair-stepped.
 pub fn vgrad_circle(center: Pos2, radius: f32, top: Color32, bottom: Color32) -> Shape {
-    let seg = 48;
     let mut mesh = Mesh::default();
-    mesh.colored_vertex(center, lerp_color(top, bottom, 0.5));
+    fan(&mut mesh, center, radius, lerp_color(top, bottom, 0.5), |p| {
+        let t = (p.y - (center.y - radius)) / (2.0 * radius); // 0 top .. 1 bottom
+        lerp_color(top, bottom, t)
+    });
+    Shape::Mesh(mesh)
+}
+
+/// A filled disc whose rim colour is `rim(angle 0..1 clockwise from 12
+/// o'clock)` and whose centre is `mid` - a hue wheel, for instance - with the
+/// same feathered edge as [`vgrad_circle`].
+pub fn wheel(center: Pos2, radius: f32, mid: Color32, rim: impl Fn(f32) -> Color32) -> Shape {
+    let mut mesh = Mesh::default();
+    fan(&mut mesh, center, radius, mid, |p| {
+        let a = (p.x - center.x).atan2(-(p.y - center.y)) / std::f32::consts::TAU;
+        rim(a.rem_euclid(1.0))
+    });
+    Shape::Mesh(mesh)
+}
+
+/// Triangle fan plus a feathered rim. `col` gives the colour at a rim point.
+fn fan(mesh: &mut Mesh, c: Pos2, radius: f32, mid: Color32, col: impl Fn(Pos2) -> Color32) {
+    // Enough segments that the polygon never shows, even on big knobs.
+    let seg = ((radius * 2.5) as u32).clamp(32, 128);
+    let feather = 0.6;
+    mesh.colored_vertex(c, mid);
     for i in 0..=seg {
         let a = std::f32::consts::TAU * i as f32 / seg as f32;
-        let p = pos2(center.x + radius * a.cos(), center.y + radius * a.sin());
-        let t = (p.y - (center.y - radius)) / (2.0 * radius); // 0 top .. 1 bottom
-        mesh.colored_vertex(p, lerp_color(top, bottom, t));
+        let (cs, sn) = (a.cos(), a.sin());
+        let inner = pos2(c.x + (radius - feather) * cs, c.y + (radius - feather) * sn);
+        let outer = pos2(c.x + (radius + feather) * cs, c.y + (radius + feather) * sn);
+        let k = col(pos2(c.x + radius * cs, c.y + radius * sn));
+        mesh.colored_vertex(inner, k);
+        mesh.colored_vertex(outer, Color32::TRANSPARENT);
     }
-    for i in 1..=seg as u32 {
-        mesh.add_triangle(0, i, i + 1);
+    for i in 0..seg {
+        let (a, b) = (1 + i * 2, 1 + (i + 1) * 2); // inner vertices
+        mesh.add_triangle(0, a, b);
+        mesh.add_triangle(a, a + 1, b);
+        mesh.add_triangle(a + 1, b + 1, b);
     }
-    Shape::Mesh(mesh)
 }
 
 /// A glossy beveled panel background bundled as one `Shape`, suitable for a

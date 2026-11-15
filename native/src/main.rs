@@ -47,7 +47,8 @@ use egui::{
 };
 
 use crate::ambience::Ambience;
-use crate::color::hsbk_to_rgb;
+use crate::color::display_rgb;
+use crate::config::LightGroup;
 use crate::controller::{merge, sort_lights, Controller};
 use crate::effects::{Driver, Mode};
 use crate::knob::{knob, toggle};
@@ -125,10 +126,12 @@ enum Act {
     AddByIp,
     Motion(Mode),
     MotionOff,
-    Power(Arc<Light>, bool),
-    Bri(Arc<Light>, f32),
-    White(Arc<Light>, f32, f32),
-    Rgb(Arc<Light>, [u8; 3]),
+    // Per-light controls take a list: one light's card sends one, a group
+    // card sends its members, and they change together.
+    Power(Vec<Arc<Light>>, bool),
+    Bri(Vec<Arc<Light>>, f32),
+    White(Vec<Arc<Light>>, f32, f32),
+    Rgb(Vec<Arc<Light>>, [u8; 3]),
     Master(f32),
 }
 
@@ -405,6 +408,11 @@ struct VesperApp {
     knobs: HashMap<String, (f32, f32)>,
     toggles: HashMap<String, bool>,
     pickers: HashMap<String, [u8; 3]>,
+    /// A module or card being dragged to a new place.
+    drag: Option<Drag>,
+    /// A group whose name is being edited: (card key, text so far, whether
+    /// the field has been given focus yet).
+    renaming: Option<(String, String, bool)>,
     /// Wheel/picker-debounced commits: key -> (due, action).
     pending: HashMap<String, (Instant, Act)>,
 }
@@ -499,6 +507,8 @@ impl VesperApp {
             knobs: HashMap::new(),
             toggles: HashMap::new(),
             pickers: HashMap::new(),
+            drag: None,
+            renaming: None,
             pending: HashMap::new(),
         };
         // Put the restored audio state back on the engines.
@@ -594,10 +604,23 @@ impl VesperApp {
     fn sync_from_lights(&mut self) {
         for l in &self.lights {
             self.knobs.insert(
-                l.id.clone(),
+                format!("light:{}", l.id),
                 (l.brightness_pct(), l.hsbk()[3].clamp(2500, 9000) as f32),
             );
-            self.toggles.insert(l.id.clone(), l.power());
+            self.toggles.insert(format!("light:{}", l.id), l.power());
+        }
+        // A group's dials show its members' average brightness and the first
+        // member's white.
+        for g in &self.settings.groups {
+            let ms: Vec<&Arc<Light>> =
+                self.lights.iter().filter(|l| g.ids.contains(&l.id)).collect();
+            if let Some(first) = ms.first() {
+                let avg = ms.iter().map(|l| l.brightness_pct()).sum::<f32>() / ms.len() as f32;
+                self.knobs.insert(
+                    format!("group:{}", g.name),
+                    (avg.round(), first.hsbk()[3].clamp(2500, 9000) as f32),
+                );
+            }
         }
         // Master mirrors the room: after a scene (or any command) it shows the
         // lights' average brightness rather than whatever it was last dragged
@@ -1004,24 +1027,28 @@ impl VesperApp {
                     c.each(&lights, |_, l| c.refresh(l))
                 });
             }
-            Act::Power(l, on) => {
-                self.driver.stop_current();
-                self.spawn_cmd(ctx, String::new(), move |c| c.set_power(&l, on, 400));
-            }
-            Act::Bri(l, v) => {
-                self.driver.stop_current();
-                self.spawn_cmd(ctx, String::new(), move |c| c.set_brightness(&l, v, 300));
-            }
-            Act::White(l, pct, k) => {
+            Act::Power(ls, on) => {
                 self.driver.stop_current();
                 self.spawn_cmd(ctx, String::new(), move |c| {
-                    c.set_white(&l, pct, k as u16, 400)
+                    c.each(&ls, |_, l| c.set_power(l, on, 400))
                 });
             }
-            Act::Rgb(l, rgb) => {
+            Act::Bri(ls, v) => {
                 self.driver.stop_current();
                 self.spawn_cmd(ctx, String::new(), move |c| {
-                    c.set_rgb(&l, rgb[0], rgb[1], rgb[2], 400)
+                    c.each(&ls, |_, l| c.set_brightness(l, v, 300))
+                });
+            }
+            Act::White(ls, pct, k) => {
+                self.driver.stop_current();
+                self.spawn_cmd(ctx, String::new(), move |c| {
+                    c.each(&ls, |_, l| c.set_white(l, pct, k as u16, 400))
+                });
+            }
+            Act::Rgb(ls, rgb) => {
+                self.driver.stop_current();
+                self.spawn_cmd(ctx, String::new(), move |c| {
+                    c.each(&ls, |_, l| c.set_rgb(l, rgb[0], rgb[1], rgb[2], 400))
                 });
             }
             Act::Master(v) => {
@@ -1604,414 +1631,9 @@ impl VesperApp {
         (resp, delete)
     }
 
-    fn light_card(&mut self, ui: &mut egui::Ui, l: &Arc<Light>, acts: &mut Vec<Act>) {
-        let card_bg = ui.painter().add(egui::Shape::Noop);
-        let card = egui::Frame::none()
-            .inner_margin(egui::Margin::same(12.0))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
+    // -- module bodies -------------------------------------------------------
 
-                // header: swatch | name + vendor·ip | toggle
-                ui.horizontal(|ui| {
-                    let (srect, _) =
-                        ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
-                    let [h, s, b, _k] = l.hsbk();
-                    let (mut r, mut g, mut bl) = hsbk_to_rgb(h, s, b);
-                    if !l.power() {
-                        r /= 4;
-                        g /= 4;
-                        bl /= 4;
-                    }
-                    ui.painter().rect_filled(
-                        srect,
-                        Rounding::same(9.0),
-                        Color32::from_rgb(r, g, bl),
-                    );
-                    ui.painter().rect_stroke(
-                        srect,
-                        Rounding::same(9.0),
-                        Stroke::new(1.0, theme::stroke()),
-                    );
-                    ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new(l.label()).size(13.0).strong().color(theme::text()),
-                        );
-                        ui.label(
-                            RichText::new(format!("{} · {}", l.vendor.name(), l.ip))
-                                .size(9.5)
-                                .color(theme::caption()),
-                        );
-                    });
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let mut on = *self.toggles.get(&l.id).unwrap_or(&false);
-                        if toggle(ui, egui::Id::new(("tgl", &l.id)), &mut on) {
-                            acts.push(Act::Power(l.clone(), on));
-                        }
-                        self.toggles.insert(l.id.clone(), on);
-                    });
-                });
-
-                ui.add_space(10.0);
-
-                // knobs: brightness + white temperature
-                let (mut bri, mut white) = *self
-                    .knobs
-                    .get(&l.id)
-                    .unwrap_or(&(l.brightness_pct(), 3500.0));
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        let res = knob(
-                            ui, &mut bri, 0.0, 100.0, 66.0, theme::accent(), 100.0,
-                            |v| format!("{}%", v as i32),
-                        );
-                        if let Some(v) = res.committed {
-                            acts.push(Act::Bri(l.clone(), v));
-                        } else if res.wheeled {
-                            self.pending.insert(
-                                format!("b:{}", l.id),
-                                (Instant::now(), Act::Bri(l.clone(), bri)),
-                            );
-                        }
-                        Self::caption(ui, "BRIGHTNESS");
-                    });
-                    ui.add_space(16.0);
-                    ui.vertical(|ui| {
-                        let res = knob(
-                            ui, &mut white, 2500.0, 9000.0, 66.0, theme::warm(), 3500.0,
-                            |v| format!("{}K", v as i32),
-                        );
-                        if let Some(v) = res.committed {
-                            acts.push(Act::White(l.clone(), bri, v));
-                        } else if res.wheeled {
-                            self.pending.insert(
-                                format!("w:{}", l.id),
-                                (Instant::now(), Act::White(l.clone(), bri, white)),
-                            );
-                        }
-                        Self::caption(ui, "WHITE");
-                    });
-                });
-                self.knobs.insert(l.id.clone(), (bri, white));
-
-                ui.add_space(8.0);
-
-                // colour presets + picker
-                ui.horizontal(|ui| {
-                    for rgb in theme::PRESETS {
-                        let btn = egui::Button::new("")
-                            .fill(Color32::from_rgb(rgb[0], rgb[1], rgb[2]))
-                            .rounding(Rounding::same(6.0))
-                            .min_size(Vec2::splat(20.0));
-                        if ui.add(btn).clicked() {
-                            acts.push(Act::Rgb(l.clone(), rgb));
-                        }
-                    }
-                    let mut rgb = *self.pickers.entry(l.id.clone()).or_insert([255, 255, 255]);
-                    if ui.color_edit_button_srgb(&mut rgb).changed() {
-                        self.pending.insert(
-                            format!("c:{}", l.id),
-                            (Instant::now(), Act::Rgb(l.clone(), rgb)),
-                        );
-                    }
-                    self.pickers.insert(l.id.clone(), rgb);
-                });
-            });
-        ui.painter().set(
-            card_bg,
-            skin::panel(card.response.rect, theme::panel_top(), theme::panel_bot(), theme::edge()),
-        );
-    }
-
-    /// Every scene name selectable in a schedule: built-ins, the user's saved
-    /// scenes, and the special "All Off".
-    fn all_scene_names(&self) -> Vec<String> {
-        let mut v: Vec<String> = SCENES.iter().map(|s| s.name.to_string()).collect();
-        v.extend(self.custom_scenes.iter().map(|s| s.name.clone()));
-        v.push("All Off".to_string());
-        v
-    }
-
-    /// The always-on scheduler section: lists existing schedules and an add
-    /// row (time knobs, day chips, scene picker) that registers OS tasks.
-    fn schedule_ui(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
-        let arrow = if self.sched_open { "-" } else { "+" };
-        let header = format!("{arrow}  Schedules (always-on)");
-        if self.pill(ui, &header, !self.schedules.is_empty()).clicked() {
-            self.sched_open = !self.sched_open;
-        }
-        if !self.sched_open {
-            return;
-        }
-        ui.add_space(6.0);
-
-        // existing schedules
-        let mut del = None;
-        for (i, s) in self.schedules.iter().enumerate() {
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new(format!("{}   {}", s.time_str(), s.scene))
-                        .size(12.0)
-                        .monospace()
-                        .color(theme::text()),
-                );
-                ui.label(RichText::new(s.days_label()).size(10.0).color(theme::muted()));
-                if self.pill(ui, "✕", false).clicked() {
-                    del = Some(i);
-                }
-            });
-        }
-        if let Some(i) = del {
-            acts.push(Act::DeleteSchedule(i));
-        }
-
-        ui.add_space(8.0);
-        // add row: HOUR / MIN knobs + scene picker
-        ui.horizontal(|ui| {
-            nixie::time(ui, "sched", &mut self.sched_hour, &mut self.sched_min);
-            ui.add_space(14.0);
-            ui.vertical(|ui| {
-                ui.add_space(10.0);
-                let names = self.all_scene_names();
-                egui::ComboBox::from_id_salt("sched_scene")
-                    .selected_text(self.sched_scene.clone())
-                    .show_ui(ui, |ui| {
-                        for name in names {
-                            ui.selectable_value(&mut self.sched_scene, name.clone(), name);
-                        }
-                    });
-                Self::caption(ui, "SCENE");
-            });
-        });
-        ui.add_space(6.0);
-        // day chips + add
-        ui.horizontal(|ui| {
-            const ABBR: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
-            for i in 0..7 {
-                if self.pill(ui, ABBR[i], self.sched_days[i]).clicked() {
-                    self.sched_days[i] = !self.sched_days[i];
-                }
-            }
-            ui.add_space(12.0);
-            if self.pill(ui, "Add schedule", false).clicked() {
-                acts.push(Act::AddSchedule);
-            }
-        });
-        ui.label(
-            RichText::new(
-                "Runs via Windows Task Scheduler — fires even when Vesper is closed, \
-                 while you're signed in.",
-            )
-            .size(9.5)
-            .color(theme::caption()),
-        );
-    }
-}
-
-impl eframe::App for VesperApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.place_window(ctx);
-        self.drain_messages(ctx);
-        self.flush_pending(ctx);
-
-        // Release the audio capture whenever we're not in Music mode (however
-        // the mode ended - MotionOff, a scene tap, discovery, etc).
-        if self.driver.mode != Some(Mode::Music) && self.music.active() {
-            self.music.stop();
-        }
-
-        // Close button minimises to the tray instead of quitting (unless the
-        // tray's Quit was chosen, which sets really_quit).
-        if ctx.input(|i| i.viewport().close_requested())
-            && !self.really_quit.load(Ordering::Relaxed)
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            self.set_status("Minimised to tray — right-click the tray icon for options.", false);
-        }
-        if self.driver.mode.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(200));
-        }
-        if !self.pending.is_empty() {
-            ctx.request_repaint_after(Duration::from_millis(100));
-        }
-
-        // Sleep timer: when it elapses, fade every light off and silence the
-        // audio beds. Checked here (not on a thread) and kept ticking by a
-        // repaint request so the countdown stays live even when idle.
-        if let Some(end) = self.timer_end {
-            if Instant::now() >= end {
-                self.timer_end = None;
-                self.audio.stop();
-                self.noise.stop();
-                let lights = self.lights.clone();
-                self.set_status("Sleep timer: fading everything off …", false);
-                self.spawn_cmd(ctx, "Sleep timer: lights off.".into(), move |c| {
-                    // 3s fade where the vendor supports it
-                    c.each(&lights, |_, l| c.set_power(l, false, 3000));
-                });
-            } else {
-                ctx.request_repaint_after(Duration::from_millis(500));
-            }
-        }
-
-        // Wake/sunrise alarm: at the set time, start the sunrise ramp.
-        if let Some(end) = self.wake_end {
-            if Instant::now() >= end {
-                self.wake_end = None;
-                self.sunrise_stop = Some(self.start_sunrise(ctx, self.wake_rise_min));
-            } else {
-                ctx.request_repaint_after(Duration::from_millis(500));
-            }
-        }
-
-        // The moment the splash starts fading, begin assembling the UI beneath
-        // it so the two overlap instead of cutting.
-        if self.intro_start.is_none() && self.splash.handover() > 0.0 {
-            self.intro_start = Some(Instant::now());
-        }
-        if self
-            .intro_start
-            .is_some_and(|s| s.elapsed() < Duration::from_millis(1400))
-        {
-            ctx.request_repaint();
-        }
-
-        let mut acts: Vec<Act> = Vec::new();
-
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::none()
-                    .fill(theme::bg_bot())
-                    .inner_margin(egui::Margin::symmetric(14.0, 12.0)),
-            )
-            .show(ctx, |ui| {
-                // window backdrop: a graphite top-to-bottom gradient behind
-                // everything (painted first, so all content lands on top).
-                ui.painter()
-                    .add(skin::vgrad(ui.clip_rect(), theme::bg_top(), theme::bg_bot()));
-
-                // Scene feedback: the room's new colour washes down the top of
-                // the window and fades - a nod that the scene landed, not a
-                // flash that demands attention.
-                if let Some((t0, col)) = self.scene_flash {
-                    let e = t0.elapsed().as_secs_f32();
-                    if e >= 1.1 {
-                        self.scene_flash = None;
-                    } else {
-                        let a = (1.0 - e / 1.1).powi(2) * 0.22;
-                        let r = ui.clip_rect();
-                        let wash = Rect::from_min_max(
-                            r.min,
-                            Pos2::new(r.max.x, r.min.y + r.height() * 0.45),
-                        );
-                        ui.painter().add(skin::vgrad(
-                            wash,
-                            Color32::from_rgba_unmultiplied(
-                                col.r(),
-                                col.g(),
-                                col.b(),
-                                (a * 255.0) as u8,
-                            ),
-                            Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 0),
-                        ));
-                        ctx.request_repaint();
-                    }
-                }
-
-                // ---- toolbar -------------------------------------------------
-                let avail_w = ui.available_width();
-                let intro0 = self.intro_alpha(0);
-                ui.set_opacity(intro0);
-                // Wrapping, not right-aligned: right-to-left pushed the
-                // overflow off the left edge instead of onto a second row.
-                let toolbar_used = ui.horizontal_wrapped(|ui| {
-                    {
-                        ui.scope(|ui| {
-                            ui.spacing_mut().item_spacing.x = 0.0;
-                            ui.label(
-                                RichText::new("Ves").size(18.0).strong().color(theme::text()),
-                            );
-                            ui.label(
-                                RichText::new("per").size(18.0).strong().color(theme::accent()),
-                            );
-                        });
-                        ui.add_space(6.0);
-                        let label = if self.discovering { "Discovering…" } else { "Discover" };
-                        if self.pill(ui, label, false).clicked() && !self.discovering {
-                            acts.push(Act::Discover);
-                        }
-                        if self.pill(ui, "+ Hue", false).clicked() {
-                            self.dialog = Some(Dialog::Hue);
-                        }
-                        if self.pill(ui, "+ Nanoleaf", false).clicked() {
-                            self.dialog = Some(Dialog::Nanoleaf);
-                        }
-                        if self.pill(ui, "+ By IP", false).clicked() {
-                            self.dialog = Some(Dialog::ByIp);
-                        }
-                        if self
-                            .pill(ui, "?", false)
-                            .on_hover_text("How the dials work")
-                            .clicked()
-                        {
-                            self.knob_guide = Some(KnobGuide::new());
-                        }
-                        // theme picker
-                        let before = self.theme_idx;
-                        egui::ComboBox::from_id_salt("theme_pick")
-                            .selected_text(theme::current().name)
-                            .width(96.0)
-                            .show_ui(ui, |ui| {
-                                for (i, t) in theme::THEMES.iter().enumerate() {
-                                    ui.selectable_value(&mut self.theme_idx, i, t.name);
-                                }
-                            });
-                        if self.theme_idx != before {
-                            theme::set(self.theme_idx);
-                            apply_visuals(ui.ctx());
-                            self.save_settings();
-                        }
-                        ui.min_rect().width()
-                    }
-                })
-                .inner;
-                // One-shot layout probe (VESPER_LAYOUT_LOG=<file>): what the
-                // rows actually need vs the width they get.
-                if let Ok(path) = std::env::var("VESPER_LAYOUT_LOG") {
-                    if self.intro_start.is_some() && !self.layout_logged {
-                        self.layout_logged = true;
-                        let _ = std::fs::write(
-                            path,
-                            format!(
-                                "available width: {avail_w:.0}\ntoolbar needs:   {toolbar_used:.0}\n\
-                                 overflow:        {:.0}\n",
-                                (toolbar_used - avail_w).max(0.0)
-                            ),
-                        );
-                    }
-                }
-                ui.add_space(2.0);
-                ui.label(
-                    RichText::new(&self.status)
-                        .size(10.0)
-                        .color(if self.status_err { theme::err() } else { theme::muted() }),
-                );
-                ui.add_space(6.0);
-
-                // Everything below the toolbar scrolls as one. The master
-                // panel grows a lot when Noise/Timer are expanded, so if only
-                // the lower half scrolled it would push the rest out of the
-                // window entirely.
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-
-                // ---- master + volume ----------------------------------------
-                ui.set_opacity(self.intro_alpha(1));
-                let master_bg = ui.painter().add(egui::Shape::Noop);
-                let master_frame = egui::Frame::none()
-                    .inner_margin(egui::Margin::symmetric(16.0, 12.0))
-                    .show(ui, |ui| {
+    fn mod_master(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
                         ui.set_width(ui.available_width());
                         // Light on the left, sound on the right, split down the
                         // middle - they're unrelated controls and were sharing
@@ -2404,20 +2026,9 @@ impl eframe::App for VesperApp {
                                 Stroke::new(1.0, theme::edge().gamma_multiply(0.5)),
                             );
                         }
-                    });
-                ui.painter().set(
-                    master_bg,
-                    skin::panel(
-                        master_frame.response.rect,
-                        theme::panelhi_top(),
-                        theme::panelhi_bot(),
-                        theme::edge(),
-                    ),
-                );
-                ui.add_space(8.0);
+    }
 
-                // ---- speed + effects + screen sync --------------------------
-                ui.set_opacity(self.intro_alpha(2));
+    fn mod_effects(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
                 ui.horizontal(|ui| {
                     ui.vertical(|ui| {
                         let mut sp = self.speed_ui;
@@ -2528,21 +2139,11 @@ impl eframe::App for VesperApp {
                         });
                     });
                 });
-                ui.add_space(8.0);
 
-                // ---- scenes + lights ----------------------------------------
-                ui.set_opacity(self.intro_alpha(3));
-                {
-                        const GAP: f32 = 6.0;
+    }
 
-                        // Scenes: a responsive grid whose tiles grow to fill the
-                        // row exactly (like the light cards below), so both left
-                        // and right margins stay equal at any width. Column count
-                        // comes from a ~150px target; tiles keep their aspect.
-                        // My scenes: a save row + a grid of the user's saved
-                        // scenes, sized like the built-ins.
-                        Self::caption(ui, "MY SCENES");
-                        ui.add_space(4.0);
+    fn mod_my_scenes(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
+        const GAP: f32 = GUTTER;
                         ui.horizontal(|ui| {
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.custom_name)
@@ -2577,10 +2178,11 @@ impl eframe::App for VesperApp {
                                 ui.add_space(GAP);
                             }
                         }
-                        ui.add_space(8.0);
 
-                        Self::caption(ui, "SCENES");
-                        ui.add_space(4.0);
+    }
+
+    fn mod_scenes(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
+        const GAP: f32 = GUTTER;
                         let avail = ui.available_width();
                         let s_cols = (((avail + GAP) / (TILE_W + GAP)).floor() as usize).max(1);
                         let tile_w = (avail - GAP * (s_cols as f32 - 1.0)) / s_cols as f32;
@@ -2597,47 +2199,1066 @@ impl eframe::App for VesperApp {
                             });
                             ui.add_space(GAP);
                         }
-                        ui.add_space(8.0);
 
-                        Self::caption(ui, "LIGHTS");
-                        ui.add_space(4.0);
-                        if self.lights.is_empty() && !self.discovering {
-                            ui.label(
-                                RichText::new(
-                                    "No lights found. Make sure they're powered and on \
-                                     the same network/subnet as this PC.",
-                                )
-                                .size(10.0)
-                                .color(theme::muted()),
-                            );
-                        }
-                        // Light cards: reflow into a responsive grid. Pick the
-                        // column count from the available width and a ~300px
-                        // target, then size every card to fill its share evenly.
-                        let lights = self.lights.clone();
-                        if !lights.is_empty() {
-                            let avail = ui.available_width();
-                            let cols = (((avail + GAP) / (300.0 + GAP)).floor() as usize)
-                                .clamp(1, lights.len());
-                            let card_w = (avail - GAP * (cols as f32 - 1.0)) / cols as f32;
-                            for row in lights.chunks(cols) {
-                                ui.horizontal_top(|ui| {
-                                    ui.spacing_mut().item_spacing.x = GAP;
-                                    for l in row {
-                                        ui.allocate_ui_with_layout(
-                                            Vec2::new(card_w, 0.0),
-                                            Layout::top_down(Align::Min),
-                                            |ui| self.light_card(ui, l, &mut acts),
-                                        );
+    }
+
+    fn mod_groups(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
+        ui.horizontal(|ui| {
+            if self.pill(ui, "+ New group", false).clicked() {
+                self.new_group(None);
+            }
+            ui.label(
+                RichText::new(if self.settings.groups.is_empty() {
+                    "Set several lights at once. Tip: right-click a light's name to add it to a group."
+                } else {
+                    "Right-click a group's name to rename or delete it."
+                })
+                .size(10.0)
+                .color(theme::caption()),
+            );
+        });
+        if !self.settings.groups.is_empty() {
+            ui.add_space(GUTTER);
+            let cards = self.group_cards();
+            self.card_grid(ui, DragList::Groups, cards, acts);
+        }
+    }
+
+    fn mod_lights(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
+        if self.lights.is_empty() && !self.discovering {
+            ui.label(
+                RichText::new(
+                    "No lights found. Make sure they're powered and on \
+                     the same network/subnet as this PC.",
+                )
+                .size(10.0)
+                .color(theme::muted()),
+            );
+        }
+        let cards = self.light_cards();
+        self.card_grid(ui, DragList::Lights, cards, acts);
+    }
+
+    // -- modules: collapsible, draggable sections ---------------------------
+
+    /// Section keys top to bottom: the saved order, then any section the
+    /// saved order doesn't know (new in this version) in its default place.
+    fn module_keys(&self) -> Vec<&'static str> {
+        let mut out: Vec<&'static str> = Vec::new();
+        for k in &self.settings.module_order {
+            if let Some((key, _)) = MODULES.iter().find(|(m, _)| m == k) {
+                if !out.contains(key) {
+                    out.push(key);
+                }
+            }
+        }
+        for (key, _) in MODULES {
+            if !out.contains(&key) {
+                out.push(key);
+            }
+        }
+        out
+    }
+
+    fn is_collapsed(&self, key: &str) -> bool {
+        self.settings.collapsed.iter().any(|k| k == key)
+    }
+
+    fn toggle_collapsed(&mut self, key: &str) {
+        if let Some(i) = self.settings.collapsed.iter().position(|k| k == key) {
+            self.settings.collapsed.remove(i);
+        } else {
+            self.settings.collapsed.push(key.to_string());
+        }
+        self.save_settings();
+    }
+
+    /// Lights in the user's dragged order; anything they haven't placed keeps
+    /// the usual vendor/name order after them.
+    fn ordered_lights(&self) -> Vec<Arc<Light>> {
+        let ord = &self.settings.light_order;
+        let mut v = self.lights.clone();
+        v.sort_by_key(|l| ord.iter().position(|id| *id == l.id).unwrap_or(usize::MAX));
+        v
+    }
+
+    /// The six-dot handle you drag a module or card by. Dragging starts the
+    /// move; where it lands is worked out by [`Self::finish_drag`].
+    fn grip(&mut self, ui: &mut egui::Ui, list: DragList, key: &str, title: &str) {
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(14.0, 22.0), Sense::drag());
+        let resp = resp.on_hover_cursor(egui::CursorIcon::Grab);
+        let active = resp.hovered() || resp.dragged();
+        let col = if active { theme::text() } else { theme::caption().gamma_multiply(0.7) };
+        for row in 0..3 {
+            for c in 0..2 {
+                ui.painter().circle_filled(
+                    Pos2::new(rect.center().x - 2.5 + c as f32 * 5.0, rect.center().y - 5.0 + row as f32 * 5.0),
+                    1.3,
+                    col,
+                );
+            }
+        }
+        if resp.drag_started() {
+            let grab = ui
+                .ctx()
+                .pointer_interact_pos()
+                .map(|p| p - rect.min)
+                .unwrap_or_default();
+            self.drag = Some(Drag { list, key: key.to_string(), title: title.to_string(), grab });
+        }
+    }
+
+    fn dragging(&self, list: DragList, key: &str) -> bool {
+        self.drag.as_ref().is_some_and(|d| d.list == list && d.key == key)
+    }
+
+    /// While something from `list` is being dragged: draw where it would land
+    /// and a ghost under the pointer; on release, move it there and save.
+    /// `items` are this frame's (key, rect) in display order. In a grid,
+    /// positions run left to right along each row.
+    fn finish_drag(&mut self, ui: &egui::Ui, list: DragList, items: &[(String, Rect)], grid: bool) {
+        let Some(drag) = self.drag.clone() else { return };
+        if drag.list != list {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+        ctx.request_repaint();
+        let Some(p) = ctx.pointer_latest_pos() else { return };
+        let others: Vec<&(String, Rect)> = items.iter().filter(|(k, _)| *k != drag.key).collect();
+        // How many of the others come before the drop point.
+        let row_top = others
+            .iter()
+            .map(|(_, r)| r.top())
+            .filter(|t| *t <= p.y)
+            .fold(f32::MIN, f32::max);
+        let before = |r: &Rect| {
+            if grid {
+                r.top() < row_top - 0.5 || ((r.top() - row_top).abs() <= 0.5 && r.center().x < p.x)
+            } else {
+                r.center().y < p.y
+            }
+        };
+        let pos = others.iter().filter(|(_, r)| before(r)).count();
+
+        let fg = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("drag_ghost")));
+        // insertion marker
+        let accent = Stroke::new(3.0, theme::accent());
+        let half = GUTTER / 2.0;
+        if let Some((_, r)) = others.get(pos) {
+            if grid && (r.top() - row_top).abs() <= 0.5 {
+                let x = r.left() - half;
+                fg.line_segment([Pos2::new(x, r.top()), Pos2::new(x, r.bottom())], accent);
+            } else if grid {
+                let prev = pos.checked_sub(1).and_then(|i| others.get(i));
+                match prev {
+                    Some((_, q)) => {
+                        let x = q.right() + half;
+                        fg.line_segment([Pos2::new(x, q.top()), Pos2::new(x, q.bottom())], accent);
+                    }
+                    None => {
+                        let x = r.left() - half;
+                        fg.line_segment([Pos2::new(x, r.top()), Pos2::new(x, r.bottom())], accent);
+                    }
+                }
+            } else {
+                let y = r.top() - half;
+                fg.line_segment([Pos2::new(r.left(), y), Pos2::new(r.right(), y)], accent);
+            }
+        } else if let Some((_, q)) = others.last() {
+            if grid {
+                let x = q.right() + half;
+                fg.line_segment([Pos2::new(x, q.top()), Pos2::new(x, q.bottom())], accent);
+            } else {
+                let y = q.bottom() + half;
+                fg.line_segment([Pos2::new(q.left(), y), Pos2::new(q.right(), y)], accent);
+            }
+        }
+        // ghost: the header, lifted, following the pointer
+        let w = items
+            .iter()
+            .find(|(k, _)| *k == drag.key)
+            .map(|(_, r)| r.width().min(340.0))
+            .unwrap_or(240.0);
+        let ghost = Rect::from_min_size(p - drag.grab, Vec2::new(w, 34.0));
+        fg.rect_filled(ghost.translate(Vec2::new(0.0, 4.0)), Rounding::same(4.0), Color32::from_black_alpha(90));
+        fg.add(skin::panel(ghost, theme::panelhi_top(), theme::panelhi_bot(), theme::accent()));
+        fg.text(
+            Pos2::new(ghost.left() + 16.0, ghost.center().y),
+            Align2::LEFT_CENTER,
+            &drag.title,
+            FontId::proportional(13.0),
+            theme::text(),
+        );
+
+        if !ctx.input(|i| i.pointer.any_down()) {
+            self.drag = None;
+            let mut keys: Vec<String> = others.iter().map(|(k, _)| k.clone()).collect();
+            keys.insert(pos.min(keys.len()), drag.key.clone());
+            match list {
+                DragList::Modules => self.settings.module_order = keys,
+                DragList::Lights => {
+                    self.settings.light_order =
+                        keys.iter().filter_map(|k| k.strip_prefix("light:").map(str::to_string)).collect()
+                }
+                DragList::Groups => {
+                    let old = std::mem::take(&mut self.settings.groups);
+                    self.settings.groups = keys
+                        .iter()
+                        .filter_map(|k| k.strip_prefix("group:"))
+                        .filter_map(|n| old.iter().find(|g| g.name == n).cloned())
+                        .collect();
+                }
+            }
+            self.save_settings();
+        }
+    }
+
+    /// One section of the main window: a panel whose header carries a drag
+    /// grip, a fold chevron and the title. Returns the panel's rect.
+    fn module(
+        &mut self,
+        ui: &mut egui::Ui,
+        key: &'static str,
+        title: &str,
+        badge: Option<String>,
+        body: impl FnOnce(&mut Self, &mut egui::Ui),
+    ) -> Rect {
+        let ckey = format!("mod:{key}");
+        let collapsed = self.is_collapsed(&ckey);
+        let lifted = self.dragging(DragList::Modules, key);
+        let bg = ui.painter().add(egui::Shape::Noop);
+        let frame = egui::Frame::none()
+            .inner_margin(egui::Margin {
+                left: 8.0,
+                right: 14.0,
+                top: 7.0,
+                bottom: if collapsed { 7.0 } else { 14.0 },
+            })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if lifted {
+                    ui.multiply_opacity(0.35);
+                }
+                ui.horizontal(|ui| {
+                    self.grip(ui, DragList::Modules, key, title);
+                    if fold_bar(ui, title, badge.as_deref(), !collapsed) {
+                        self.toggle_collapsed(&ckey);
+                    }
+                });
+                if !collapsed {
+                    ui.add_space(8.0);
+                    // Body lines up with the title, clear of the grip.
+                    egui::Frame::none()
+                        .inner_margin(egui::Margin { left: 18.0, ..Default::default() })
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            body(self, ui);
+                        });
+                }
+            });
+        let rect = frame.response.rect;
+        ui.painter().set(
+            bg,
+            skin::panel(rect, theme::panelhi_top(), theme::panelhi_bot(), theme::edge()),
+        );
+        rect
+    }
+
+    /// Lay `cards` out in an even grid (target ~300px each) and draw them.
+    fn card_grid(&mut self, ui: &mut egui::Ui, list: DragList, cards: Vec<Card>, acts: &mut Vec<Act>) {
+        if cards.is_empty() {
+            return;
+        }
+        let avail = ui.available_width();
+        let cols = (((avail + GUTTER) / (300.0 + GUTTER)).floor() as usize).clamp(1, cards.len());
+        let card_w = (avail - GUTTER * (cols as f32 - 1.0)) / cols as f32;
+        let mut rects = Vec::new();
+        for row in cards.chunks(cols) {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = GUTTER;
+                for c in row {
+                    let r = ui
+                        .allocate_ui_with_layout(
+                            Vec2::new(card_w, 0.0),
+                            Layout::top_down(Align::Min),
+                            |ui| self.control_card(ui, list, c, acts),
+                        )
+                        .inner;
+                    rects.push((c.key.clone(), r));
+                }
+            });
+            ui.add_space(GUTTER - ui.spacing().item_spacing.y);
+        }
+        self.finish_drag(ui, list, &rects, true);
+    }
+
+    fn light_cards(&self) -> Vec<Card> {
+        self.ordered_lights()
+            .into_iter()
+            .map(|l| Card {
+                key: format!("light:{}", l.id),
+                title: l.label().to_string(),
+                group: None,
+                members: vec![l],
+            })
+            .collect()
+    }
+
+    fn group_cards(&self) -> Vec<Card> {
+        self.settings
+            .groups
+            .iter()
+            .enumerate()
+            .map(|(i, g)| Card {
+                key: format!("group:{}", g.name),
+                title: g.name.clone(),
+                group: Some(i),
+                members: g
+                    .ids
+                    .iter()
+                    .filter_map(|id| self.lights.iter().find(|l| l.id == *id).cloned())
+                    .collect(),
+            })
+            .collect()
+    }
+
+    fn new_group(&mut self, first: Option<&str>) {
+        let mut n = self.settings.groups.len() + 1;
+        while self.settings.groups.iter().any(|g| g.name == format!("Group {n}")) {
+            n += 1;
+        }
+        let name = format!("Group {n}");
+        self.settings.groups.push(LightGroup {
+            name: name.clone(),
+            ids: first.map(|s| vec![s.to_string()]).unwrap_or_default(),
+        });
+        self.renaming = Some((format!("group:{name}"), name, false));
+        // Make sure it can be seen: the Groups module may be folded.
+        self.settings.collapsed.retain(|k| k != "mod:groups");
+        self.save_settings();
+    }
+
+    /// A light's card, or a group's: the same controls either way, driving
+    /// every member at once for a group.
+    fn control_card(&mut self, ui: &mut egui::Ui, list: DragList, card: &Card, acts: &mut Vec<Act>) -> Rect {
+        let members = &card.members;
+        let key = card.key.as_str();
+        // The light whose colour the card shows: a lit member if there is one.
+        let rep = members.iter().find(|l| l.power()).or(members.first()).cloned();
+        let any_on = members.iter().any(|l| l.power());
+        let (h, s, b, k) = match &rep {
+            Some(l) => {
+                let x = l.hsbk();
+                (x[0], x[1], x[2], x[3])
+            }
+            None => (0, 0, 0, 3500),
+        };
+        let (cr, cg, cb) = display_rgb(h, s, k);
+        let hue = Color32::from_rgb(cr, cg, cb);
+        let level = b as f32 / 65535.0;
+        let lit = ui.ctx().animate_value_with_time(
+            egui::Id::new(("lit", key)),
+            if any_on { 1.0 } else { 0.0 },
+            0.3,
+        );
+        let glow = lit * (0.35 + 0.65 * level);
+        let collapsed = self.is_collapsed(key);
+        let lifted = self.dragging(list, key);
+
+        let card_bg = ui.painter().add(egui::Shape::Noop);
+        let card_frame = egui::Frame::none()
+            .inner_margin(egui::Margin {
+                left: 6.0,
+                right: 12.0,
+                top: 13.0,
+                bottom: if collapsed { 10.0 } else { 12.0 },
+            })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                if lifted {
+                    ui.multiply_opacity(0.35);
+                }
+
+                // header: grip | glowing bulb | name + detail | toggle | fold
+                ui.horizontal(|ui| {
+                    self.grip(ui, list, key, &card.title);
+                    let (orect, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
+                    paint_bulb(ui.painter(), orect.center(), hue, lit, glow);
+                    if card.group.is_some() && members.len() > 1 {
+                        // a second bulb peeking out behind: it's a set
+                        let c2 = orect.center() + Vec2::new(9.0, 9.0);
+                        ui.painter().circle_filled(c2, 7.5, theme::panel());
+                        ui.painter().text(
+                            c2,
+                            Align2::CENTER_CENTER,
+                            members.len().to_string(),
+                            FontId::proportional(9.0),
+                            theme::text(),
+                        );
+                    }
+                    ui.add_space(2.0);
+
+                    let right_w = 70.0;
+                    let text_w = (ui.available_width() - right_w).max(40.0);
+                    let title_resp = ui
+                        .allocate_ui_with_layout(
+                            Vec2::new(text_w, 36.0),
+                            Layout::top_down(Align::Min),
+                            |ui| {
+                                ui.add_space(1.0);
+                                let renaming = self.renaming.as_ref().is_some_and(|(k, _, _)| k == key);
+                                if renaming {
+                                    let (_, buf, armed) = self.renaming.as_mut().unwrap();
+                                    let te = ui.add(
+                                        egui::TextEdit::singleline(buf)
+                                            .desired_width(text_w - 8.0)
+                                            .font(FontId::proportional(13.0)),
+                                    );
+                                    // Focus once, and bring it on screen; after that
+                                    // clicking away or Enter finishes the edit.
+                                    if !*armed {
+                                        *armed = true;
+                                        te.request_focus();
+                                        te.scroll_to_me(Some(Align::Center));
+                                    } else if te.lost_focus() {
+                                        let (_, new, _) = self.renaming.take().unwrap();
+                                        if let Some(i) = card.group {
+                                            self.rename_group(i, new.trim());
+                                        }
                                     }
-                                });
-                                ui.add_space(GAP);
+                                } else {
+                                    ui.label(
+                                        RichText::new(&card.title).size(14.0).strong().color(theme::text()),
+                                    );
+                                }
+                                let detail = match card.group {
+                                    None => {
+                                        let l = &members[0];
+                                        let state = if l.power() {
+                                            format!("{}%", l.brightness_pct().round() as i32)
+                                        } else {
+                                            "Off".into()
+                                        };
+                                        format!("{} · {} · {}", state, l.vendor.name(), l.ip)
+                                    }
+                                    Some(_) => {
+                                        let on = members.iter().filter(|l| l.power()).count();
+                                        format!(
+                                            "{} light{} · {} on",
+                                            members.len(),
+                                            if members.len() == 1 { "" } else { "s" },
+                                            on
+                                        )
+                                    }
+                                };
+                                ui.label(RichText::new(detail).size(9.5).color(theme::caption()));
+                            },
+                        )
+                        .response;
+                    let title_resp = ui
+                        .interact(title_resp.rect, egui::Id::new(("card_title", key)), Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(if collapsed { "Click to expand" } else { "Click to fold" });
+                    if title_resp.clicked() && self.renaming.is_none() {
+                        self.toggle_collapsed(key);
+                    }
+                    title_resp.context_menu(|ui| self.card_menu(ui, card));
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if chevron(ui, egui::Id::new(("fold", key)), !collapsed).clicked() {
+                            self.toggle_collapsed(key);
+                        }
+                        ui.add_space(4.0);
+                        let mut on = match card.group {
+                            None => *self.toggles.get(key).unwrap_or(&any_on),
+                            Some(_) => any_on,
+                        };
+                        if !members.is_empty() && toggle(ui, egui::Id::new(("tgl", key)), &mut on) {
+                            acts.push(Act::Power(members.clone(), on));
+                            for l in members {
+                                self.toggles.insert(format!("light:{}", l.id), on);
                             }
                         }
+                        self.toggles.insert(key.to_string(), on);
+                    });
+                });
 
-                        ui.add_space(10.0);
-                        self.schedule_ui(ui, &mut acts);
+                if collapsed {
+                    return;
                 }
+
+                if let Some(gi) = card.group {
+                    ui.add_space(6.0);
+                    self.group_members_row(ui, gi, members);
+                }
+
+                ui.add_space(8.0);
+                hairline(ui);
+                ui.add_space(10.0);
+
+                let Some(rep) = rep.clone() else {
+                    ui.label(
+                        RichText::new("Add lights to this group to control them together.")
+                            .size(10.5)
+                            .color(theme::caption()),
+                    );
+                    return;
+                };
+
+                ui.multiply_opacity(0.55 + 0.45 * lit);
+
+                let (mut bri, mut white) = *self
+                    .knobs
+                    .get(key)
+                    .unwrap_or(&(rep.brightness_pct(), (k as f32).clamp(2500.0, 9000.0)));
+                const COL: f32 = 84.0;
+                const KGAP: f32 = 18.0;
+                let pad = ((ui.available_width() - (COL * 2.0 + KGAP)) / 2.0).max(0.0);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    ui.add_space(pad);
+                    ui.allocate_ui_with_layout(Vec2::new(COL, 0.0), Layout::top_down(Align::Center), |ui| {
+                        let res = knob(
+                            ui, &mut bri, 0.0, 100.0, 66.0, theme::accent(), 100.0,
+                            |v| format!("{}%", v as i32),
+                        );
+                        if let Some(v) = res.committed {
+                            acts.push(Act::Bri(members.clone(), v));
+                        } else if res.wheeled {
+                            self.pending.insert(
+                                format!("b:{key}"),
+                                (Instant::now(), Act::Bri(members.clone(), bri)),
+                            );
+                        }
+                        Self::caption(ui, "BRIGHTNESS");
+                    });
+                    ui.add_space(KGAP);
+                    ui.allocate_ui_with_layout(Vec2::new(COL, 0.0), Layout::top_down(Align::Center), |ui| {
+                        let res = knob(
+                            ui, &mut white, 2500.0, 9000.0, 66.0, theme::warm(), 3500.0,
+                            |v| format!("{}K", v as i32),
+                        );
+                        if let Some(v) = res.committed {
+                            acts.push(Act::White(members.clone(), bri, v));
+                        } else if res.wheeled {
+                            self.pending.insert(
+                                format!("w:{key}"),
+                                (Instant::now(), Act::White(members.clone(), bri, white)),
+                            );
+                        }
+                        Self::caption(ui, "WHITE");
+                    });
+                });
+                self.knobs.insert(key.to_string(), (bri, white));
+
+                ui.add_space(12.0);
+
+                let n = theme::PRESETS.len() + 1;
+                let dot = 24.0;
+                let row_w = ui.available_width();
+                let gap = ((row_w - dot * n as f32) / (n as f32 - 1.0)).clamp(2.0, 14.0);
+                let lead = ((row_w - (dot * n as f32 + gap * (n as f32 - 1.0))) / 2.0).max(0.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = gap;
+                    ui.add_space(lead - gap.min(lead));
+                    for rgb in theme::PRESETS {
+                        let ph = color::rgb_to_hsbk(rgb[0], rgb[1], rgb[2], 3500);
+                        let dh = (ph[0] as i32 - h as i32).rem_euclid(65536);
+                        let dh = dh.min(65536 - dh);
+                        // Whites match whites; colours match on hue, with
+                        // slack on saturation (presets aren't fully saturated).
+                        let pale = |x: u16| x < 9000;
+                        let active = any_on
+                            && if pale(ph[1]) || pale(s) {
+                                pale(ph[1]) && pale(s)
+                            } else {
+                                dh < 2600 && (ph[1] as i32 - s as i32).abs() < 20000
+                            };
+                        let c = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                        if swatch(ui, c, dot, active).clicked() {
+                            acts.push(Act::Rgb(members.clone(), rgb));
+                        }
+                    }
+                    let mut rgb = *self.pickers.entry(key.to_string()).or_insert([255, 255, 255]);
+                    let wheel = color_wheel(ui, dot);
+                    let pid = ui.make_persistent_id(("picker", key));
+                    if wheel.clicked() {
+                        ui.memory_mut(|m| m.toggle_popup(pid));
+                    }
+                    egui::popup_below_widget(
+                        ui,
+                        pid,
+                        &wheel,
+                        egui::PopupCloseBehavior::CloseOnClickOutside,
+                        |ui| {
+                            ui.set_min_width(200.0);
+                            let mut c = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+                            if egui::color_picker::color_picker_color32(
+                                ui,
+                                &mut c,
+                                egui::color_picker::Alpha::Opaque,
+                            ) {
+                                rgb = [c.r(), c.g(), c.b()];
+                                self.pending.insert(
+                                    format!("c:{key}"),
+                                    (Instant::now(), Act::Rgb(members.clone(), rgb)),
+                                );
+                            }
+                        },
+                    );
+                    self.pickers.insert(key.to_string(), rgb);
+                });
+            });
+
+        let rect = card_frame.response.rect;
+        let vivid = 0.35 + 0.65 * (s as f32 / 65535.0);
+        let tint = |a: f32| Color32::from_rgba_unmultiplied(cr, cg, cb, (a * glow) as u8);
+        let wash = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.min.y + rect.height() * 0.45));
+        let bar = Rect::from_min_max(
+            rect.min + Vec2::new(1.0, 1.0),
+            Pos2::new(rect.max.x - 1.0, rect.min.y + 4.0),
+        );
+        ui.painter().set(
+            card_bg,
+            egui::Shape::Vec(vec![
+                skin::panel(rect, theme::panel_top(), theme::panel_bot(), theme::edge()),
+                skin::vgrad(wash, tint(26.0 * vivid), tint(0.0)),
+                egui::Shape::rect_filled(
+                    bar,
+                    Rounding { nw: 2.0, ne: 2.0, sw: 0.0, se: 0.0 },
+                    if glow > 0.02 { tint(235.0) } else { theme::track() },
+                ),
+            ]),
+        );
+        rect
+    }
+
+    /// Right-click menu on a card's name.
+    fn card_menu(&mut self, ui: &mut egui::Ui, card: &Card) {
+        match card.group {
+            None => {
+                let id = card.members[0].id.clone();
+                let mut changed = false;
+                for g in self.settings.groups.iter_mut() {
+                    let inside = g.ids.contains(&id);
+                    let label = if inside { format!("✓ In {}", g.name) } else { format!("Add to {}", g.name) };
+                    if ui.button(label).clicked() {
+                        if inside {
+                            g.ids.retain(|x| *x != id);
+                        } else {
+                            g.ids.push(id.clone());
+                        }
+                        changed = true;
+                        ui.close_menu();
+                    }
+                }
+                if !self.settings.groups.is_empty() {
+                    ui.separator();
+                }
+                if ui.button("New group with this light").clicked() {
+                    self.new_group(Some(&id));
+                    ui.close_menu();
+                }
+                if changed {
+                    self.save_settings();
+                }
+            }
+            Some(i) => {
+                if ui.button("Rename").clicked() {
+                    self.renaming = Some((card.key.clone(), card.title.clone(), false));
+                    ui.close_menu();
+                }
+                if ui.button("Delete group").clicked() {
+                    if i < self.settings.groups.len() {
+                        self.settings.groups.remove(i);
+                        self.save_settings();
+                    }
+                    ui.close_menu();
+                }
+            }
+        }
+    }
+
+    fn rename_group(&mut self, i: usize, new: &str) {
+        if new.is_empty() || self.settings.groups.iter().any(|g| g.name == new) {
+            return;
+        }
+        let Some(g) = self.settings.groups.get_mut(i) else { return };
+        let (old_key, new_key) = (format!("group:{}", g.name), format!("group:{new}"));
+        g.name = new.to_string();
+        for k in self.settings.collapsed.iter_mut() {
+            if *k == old_key {
+                *k = new_key.clone();
+            }
+        }
+        self.save_settings();
+    }
+
+    /// A group's members as removable chips, plus a picker to add more.
+    fn group_members_row(&mut self, ui: &mut egui::Ui, gi: usize, members: &[Arc<Light>]) {
+        let mut remove: Option<String> = None;
+        let mut add: Option<String> = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+            ui.add_space(20.0);
+            for l in members {
+                if self.pill(ui, &format!("{}  ×", l.label()), false)
+                    .on_hover_text("Remove from group")
+                    .clicked()
+                {
+                    remove = Some(l.id.clone());
+                }
+            }
+            let ids = self.settings.groups.get(gi).map(|g| g.ids.clone()).unwrap_or_default();
+            let others: Vec<Arc<Light>> =
+                self.ordered_lights().into_iter().filter(|l| !ids.contains(&l.id)).collect();
+            if !others.is_empty() {
+                egui::ComboBox::from_id_salt(("add_member", gi))
+                    .selected_text("+ Add light")
+                    .width(96.0)
+                    .show_ui(ui, |ui| {
+                        for l in &others {
+                            if ui.selectable_label(false, l.label()).clicked() {
+                                add = Some(l.id.clone());
+                            }
+                        }
+                    });
+            }
+        });
+        let changed = remove.is_some() || add.is_some();
+        if let Some(g) = self.settings.groups.get_mut(gi) {
+            if let Some(id) = remove {
+                g.ids.retain(|x| *x != id);
+            }
+            if let Some(id) = add {
+                g.ids.push(id);
+            }
+        }
+        if changed {
+            self.save_settings();
+        }
+    }
+
+    /// Every scene name selectable in a schedule: built-ins, the user's saved
+    /// scenes, and the special "All Off".
+    fn all_scene_names(&self) -> Vec<String> {
+        let mut v: Vec<String> = SCENES.iter().map(|s| s.name.to_string()).collect();
+        v.extend(self.custom_scenes.iter().map(|s| s.name.clone()));
+        v.push("All Off".to_string());
+        v
+    }
+
+    /// The always-on scheduler section: lists existing schedules and an add
+    /// row (time knobs, day chips, scene picker) that registers OS tasks.
+    fn schedule_ui(&mut self, ui: &mut egui::Ui, acts: &mut Vec<Act>) {
+        let _ = self.sched_open; // folding is the module's job now
+
+        // existing schedules
+        let mut del = None;
+        for (i, s) in self.schedules.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(
+                    RichText::new(format!("{}   {}", s.time_str(), s.scene))
+                        .size(12.0)
+                        .monospace()
+                        .color(theme::text()),
+                );
+                ui.label(RichText::new(s.days_label()).size(10.0).color(theme::muted()));
+                if self.pill(ui, "×", false).clicked() {
+                    del = Some(i);
+                }
+            });
+        }
+        if let Some(i) = del {
+            acts.push(Act::DeleteSchedule(i));
+        }
+
+        ui.add_space(8.0);
+        // add row: HOUR / MIN knobs + scene picker
+        ui.horizontal(|ui| {
+            nixie::time(ui, "sched", &mut self.sched_hour, &mut self.sched_min);
+            ui.add_space(14.0);
+            ui.vertical(|ui| {
+                ui.add_space(10.0);
+                let names = self.all_scene_names();
+                egui::ComboBox::from_id_salt("sched_scene")
+                    .selected_text(self.sched_scene.clone())
+                    .show_ui(ui, |ui| {
+                        for name in names {
+                            ui.selectable_value(&mut self.sched_scene, name.clone(), name);
+                        }
+                    });
+                Self::caption(ui, "SCENE");
+            });
+        });
+        ui.add_space(6.0);
+        // day chips + add
+        ui.horizontal(|ui| {
+            const ABBR: [&str; 7] = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+            for i in 0..7 {
+                if self.pill(ui, ABBR[i], self.sched_days[i]).clicked() {
+                    self.sched_days[i] = !self.sched_days[i];
+                }
+            }
+            ui.add_space(12.0);
+            if self.pill(ui, "Add schedule", false).clicked() {
+                acts.push(Act::AddSchedule);
+            }
+        });
+        ui.label(
+            RichText::new(
+                "Runs via Windows Task Scheduler — fires even when Vesper is closed, \
+                 while you're signed in.",
+            )
+            .size(9.5)
+            .color(theme::caption()),
+        );
+    }
+}
+
+impl eframe::App for VesperApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.place_window(ctx);
+        self.drain_messages(ctx);
+        self.flush_pending(ctx);
+
+        // Release the audio capture whenever we're not in Music mode (however
+        // the mode ended - MotionOff, a scene tap, discovery, etc).
+        if self.driver.mode != Some(Mode::Music) && self.music.active() {
+            self.music.stop();
+        }
+
+        // Close button minimises to the tray instead of quitting (unless the
+        // tray's Quit was chosen, which sets really_quit).
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.really_quit.load(Ordering::Relaxed)
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+            self.set_status("Minimised to tray — right-click the tray icon for options.", false);
+        }
+        if self.driver.mode.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(200));
+        }
+        if !self.pending.is_empty() {
+            ctx.request_repaint_after(Duration::from_millis(100));
+        }
+
+        // Sleep timer: when it elapses, fade every light off and silence the
+        // audio beds. Checked here (not on a thread) and kept ticking by a
+        // repaint request so the countdown stays live even when idle.
+        if let Some(end) = self.timer_end {
+            if Instant::now() >= end {
+                self.timer_end = None;
+                self.audio.stop();
+                self.noise.stop();
+                let lights = self.lights.clone();
+                self.set_status("Sleep timer: fading everything off …", false);
+                self.spawn_cmd(ctx, "Sleep timer: lights off.".into(), move |c| {
+                    // 3s fade where the vendor supports it
+                    c.each(&lights, |_, l| c.set_power(l, false, 3000));
+                });
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(500));
+            }
+        }
+
+        // Wake/sunrise alarm: at the set time, start the sunrise ramp.
+        if let Some(end) = self.wake_end {
+            if Instant::now() >= end {
+                self.wake_end = None;
+                self.sunrise_stop = Some(self.start_sunrise(ctx, self.wake_rise_min));
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(500));
+            }
+        }
+
+        // The moment the splash starts fading, begin assembling the UI beneath
+        // it so the two overlap instead of cutting.
+        if self.intro_start.is_none() && self.splash.handover() > 0.0 {
+            self.intro_start = Some(Instant::now());
+        }
+        if self
+            .intro_start
+            .is_some_and(|s| s.elapsed() < Duration::from_millis(1400))
+        {
+            ctx.request_repaint();
+        }
+
+        let mut acts: Vec<Act> = Vec::new();
+
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::none()
+                    .fill(theme::bg_bot())
+                    .inner_margin(egui::Margin::symmetric(14.0, 12.0)),
+            )
+            .show(ctx, |ui| {
+                // window backdrop: a graphite top-to-bottom gradient behind
+                // everything (painted first, so all content lands on top).
+                ui.painter()
+                    .add(skin::vgrad(ui.clip_rect(), theme::bg_top(), theme::bg_bot()));
+
+                // Scene feedback: the room's new colour washes down the top of
+                // the window and fades - a nod that the scene landed, not a
+                // flash that demands attention.
+                if let Some((t0, col)) = self.scene_flash {
+                    let e = t0.elapsed().as_secs_f32();
+                    if e >= 1.1 {
+                        self.scene_flash = None;
+                    } else {
+                        let a = (1.0 - e / 1.1).powi(2) * 0.22;
+                        let r = ui.clip_rect();
+                        let wash = Rect::from_min_max(
+                            r.min,
+                            Pos2::new(r.max.x, r.min.y + r.height() * 0.45),
+                        );
+                        ui.painter().add(skin::vgrad(
+                            wash,
+                            Color32::from_rgba_unmultiplied(
+                                col.r(),
+                                col.g(),
+                                col.b(),
+                                (a * 255.0) as u8,
+                            ),
+                            Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 0),
+                        ));
+                        ctx.request_repaint();
+                    }
+                }
+
+                // ---- toolbar -------------------------------------------------
+                let avail_w = ui.available_width();
+                let intro0 = self.intro_alpha(0);
+                ui.set_opacity(intro0);
+                // Wrapping, not right-aligned: right-to-left pushed the
+                // overflow off the left edge instead of onto a second row.
+                let toolbar_used = ui.horizontal_wrapped(|ui| {
+                    {
+                        ui.scope(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            ui.label(
+                                RichText::new("Ves").size(18.0).strong().color(theme::text()),
+                            );
+                            ui.label(
+                                RichText::new("per").size(18.0).strong().color(theme::accent()),
+                            );
+                        });
+                        ui.add_space(6.0);
+                        let label = if self.discovering { "Discovering…" } else { "Discover" };
+                        if self.pill(ui, label, false).clicked() && !self.discovering {
+                            acts.push(Act::Discover);
+                        }
+                        if self.pill(ui, "+ Hue", false).clicked() {
+                            self.dialog = Some(Dialog::Hue);
+                        }
+                        if self.pill(ui, "+ Nanoleaf", false).clicked() {
+                            self.dialog = Some(Dialog::Nanoleaf);
+                        }
+                        if self.pill(ui, "+ By IP", false).clicked() {
+                            self.dialog = Some(Dialog::ByIp);
+                        }
+                        if self
+                            .pill(ui, "?", false)
+                            .on_hover_text("How the dials work")
+                            .clicked()
+                        {
+                            self.knob_guide = Some(KnobGuide::new());
+                        }
+                        // theme picker
+                        let before = self.theme_idx;
+                        egui::ComboBox::from_id_salt("theme_pick")
+                            .selected_text(theme::current().name)
+                            .width(96.0)
+                            .show_ui(ui, |ui| {
+                                for (i, t) in theme::THEMES.iter().enumerate() {
+                                    ui.selectable_value(&mut self.theme_idx, i, t.name);
+                                }
+                            });
+                        if self.theme_idx != before {
+                            theme::set(self.theme_idx);
+                            apply_visuals(ui.ctx());
+                            self.save_settings();
+                        }
+                        ui.min_rect().width()
+                    }
+                })
+                .inner;
+                // One-shot layout probe (VESPER_LAYOUT_LOG=<file>): what the
+                // rows actually need vs the width they get.
+                if let Ok(path) = std::env::var("VESPER_LAYOUT_LOG") {
+                    if self.intro_start.is_some() && !self.layout_logged {
+                        self.layout_logged = true;
+                        let _ = std::fs::write(
+                            path,
+                            format!(
+                                "available width: {avail_w:.0}\ntoolbar needs:   {toolbar_used:.0}\n\
+                                 overflow:        {:.0}\n",
+                                (toolbar_used - avail_w).max(0.0)
+                            ),
+                        );
+                    }
+                }
+                ui.add_space(2.0);
+                ui.label(
+                    RichText::new(&self.status)
+                        .size(10.0)
+                        .color(if self.status_err { theme::err() } else { theme::muted() }),
+                );
+                ui.add_space(6.0);
+
+                // Everything below the toolbar scrolls as one. The master
+                // panel grows a lot when Noise/Timer are expanded, so if only
+                // the lower half scrolled it would push the rest out of the
+                // window entirely.
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+
+                // ---- modules ------------------------------------------------
+                // Every section is a module: folds from its header, and can be
+                // dragged by its grip to a new place. The order and what's
+                // folded are remembered.
+                let gap = GUTTER - ui.spacing().item_spacing.y;
+                let mut rects: Vec<(String, Rect)> = Vec::new();
+                for (i, key) in self.module_keys().into_iter().enumerate() {
+                    ui.set_opacity(self.intro_alpha((i + 1).min(3)));
+                    let title = MODULES.iter().find(|(k, _)| *k == key).map(|(_, t)| *t).unwrap_or(key);
+                    let acts = &mut acts;
+                    let rect = match key {
+                        "master" => self.module(ui, key, title, None, |s, ui| s.mod_master(ui, acts)),
+                        "effects" => {
+                            let badge = self.driver.mode.map(|m| m.label().to_string());
+                            self.module(ui, key, title, badge, |s, ui| s.mod_effects(ui, acts))
+                        }
+                        "my_scenes" => {
+                            let n = self.custom_scenes.len();
+                            let badge = (n > 0).then(|| n.to_string());
+                            self.module(ui, key, title, badge, |s, ui| s.mod_my_scenes(ui, acts))
+                        }
+                        "scenes" => self.module(ui, key, title, None, |s, ui| s.mod_scenes(ui, acts)),
+                        "groups" => {
+                            let n = self.settings.groups.len();
+                            let badge = (n > 0).then(|| n.to_string());
+                            self.module(ui, key, title, badge, |s, ui| s.mod_groups(ui, acts))
+                        }
+                        "lights" => {
+                            let on = self.lights.iter().filter(|l| l.power()).count();
+                            let badge = (!self.lights.is_empty())
+                                .then(|| format!("{on} of {} on", self.lights.len()));
+                            self.module(ui, key, title, badge, |s, ui| s.mod_lights(ui, acts))
+                        }
+                        _ => {
+                            let n = self.schedules.len();
+                            let badge = (n > 0).then(|| n.to_string());
+                            self.module(ui, key, title, badge, |s, ui| s.schedule_ui(ui, acts))
+                        }
+                    };
+                    rects.push((key.to_string(), rect));
+                    ui.add_space(gap);
+                }
+                self.finish_drag(ui, DragList::Modules, &rects, false);
                 }); // scroll area
             });
 
@@ -3053,4 +3674,197 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| Ok(Box::new(VesperApp::new(cc, root)))),
     )
+}
+
+/// A thin divider that fades out toward both ends.
+fn hairline(ui: &mut egui::Ui) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
+    let e = theme::edge();
+    let mut mesh = egui::Mesh::default();
+    let clear = Color32::TRANSPARENT;
+    let xs = [r.min.x, r.min.x + r.width() * 0.2, r.max.x - r.width() * 0.2, r.max.x];
+    let cs = [clear, e, e, clear];
+    for (x, c) in xs.iter().zip(cs) {
+        mesh.colored_vertex(Pos2::new(*x, r.min.y), c);
+        mesh.colored_vertex(Pos2::new(*x, r.max.y), c);
+    }
+    for i in 0..3u32 {
+        let j = i * 2;
+        mesh.add_triangle(j, j + 1, j + 2);
+        mesh.add_triangle(j + 1, j + 3, j + 2);
+    }
+    ui.painter().add(egui::Shape::Mesh(mesh));
+}
+
+/// A bulb in its current colour: a lit core with a soft halo whose reach
+/// follows brightness. Off, it's a dark glass ball.
+fn paint_bulb(p: &egui::Painter, c: Pos2, hue: Color32, lit: f32, glow: f32) {
+    let core = 11.0;
+    for i in (0..8).rev() {
+        let t = i as f32 / 8.0;
+        let a = (1.0 - t).powi(2) * 34.0 * glow;
+        let col = Color32::from_rgba_unmultiplied(hue.r(), hue.g(), hue.b(), a as u8);
+        p.circle_filled(c, core + 2.0 + t * 7.0, col);
+    }
+    let dark = theme::knob_face();
+    let mix = |a: u8, b: u8, f: f32| (a as f32 + (b as f32 - a as f32) * f) as u8;
+    let f = 0.18 + 0.82 * lit;
+    let fill = Color32::from_rgb(mix(dark.r(), hue.r(), f), mix(dark.g(), hue.g(), f), mix(dark.b(), hue.b(), f));
+    let shade = Color32::from_rgb(
+        (fill.r() as f32 * 0.72) as u8,
+        (fill.g() as f32 * 0.72) as u8,
+        (fill.b() as f32 * 0.72) as u8,
+    );
+    p.add(skin::vgrad_circle(c, core, fill, shade));
+    // glassy highlight
+    p.circle_filled(c + Vec2::new(-3.5, -4.0), 3.2, Color32::from_white_alpha((40.0 + 70.0 * lit) as u8));
+    p.circle_stroke(c, core, Stroke::new(1.0, Color32::from_black_alpha(110)));
+}
+
+/// A round colour button: lifts on hover, ringed when it's the bulb's colour.
+fn swatch(ui: &mut egui::Ui, c: Color32, size: f32, active: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let hover = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.12);
+    let p = ui.painter();
+    let ctr = rect.center() - Vec2::new(0.0, hover);
+    let r = size * 0.4 + hover * 1.5;
+    p.circle_filled(ctr + Vec2::new(0.0, 1.5), r, Color32::from_black_alpha(90));
+    let dk = Color32::from_rgb((c.r() as f32 * 0.75) as u8, (c.g() as f32 * 0.75) as u8, (c.b() as f32 * 0.75) as u8);
+    p.add(skin::vgrad_circle(ctr, r, c, dk));
+    p.circle_filled(ctr + Vec2::new(-r * 0.3, -r * 0.35), r * 0.28, Color32::from_white_alpha(60));
+    if active {
+        p.circle_stroke(ctr, r + 2.5, Stroke::new(1.5, theme::text()));
+    } else if hover > 0.01 {
+        p.circle_stroke(ctr, r + 2.5, Stroke::new(1.0, Color32::from_white_alpha((90.0 * hover) as u8)));
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The custom-colour button: a little hue wheel, white at the centre.
+fn color_wheel(ui: &mut egui::Ui, size: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let hover = ui.ctx().animate_bool_with_time(resp.id.with("h"), resp.hovered(), 0.12);
+    let ctr = rect.center() - Vec2::new(0.0, hover);
+    let r = size * 0.4 + hover * 1.5;
+    let p = ui.painter();
+    p.circle_filled(ctr + Vec2::new(0.0, 1.5), r, Color32::from_black_alpha(90));
+    p.add(skin::wheel(ctr, r, Color32::WHITE, |t| {
+        let (cr, cg, cb) = color::hsv_to_rgb(t, 1.0, 1.0);
+        Color32::from_rgb((cr * 255.0) as u8, (cg * 255.0) as u8, (cb * 255.0) as u8)
+    }));
+    if hover > 0.01 {
+        p.circle_stroke(ctr, r + 2.5, Stroke::new(1.0, Color32::from_white_alpha((90.0 * hover) as u8)));
+    }
+    resp.on_hover_text("Pick any colour").on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Space between every module and card.
+const GUTTER: f32 = 10.0;
+
+/// The main window's sections: key (saved in settings) and title.
+const MODULES: [(&str, &str); 7] = [
+    ("master", "Light & sound"),
+    ("effects", "Effects"),
+    ("my_scenes", "My scenes"),
+    ("scenes", "Scenes"),
+    ("groups", "Groups"),
+    ("lights", "Lights"),
+    ("schedules", "Schedules"),
+];
+
+/// Which list a drag is reordering.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum DragList {
+    Modules,
+    Lights,
+    Groups,
+}
+
+#[derive(Clone)]
+struct Drag {
+    list: DragList,
+    key: String,
+    title: String,
+    /// Where in the grip the pointer took hold, so the ghost doesn't jump.
+    grab: Vec2,
+}
+
+/// What a control card shows: one light, or a group of them.
+struct Card {
+    /// "light:<id>" or "group:<name>" - also its collapse/state key.
+    key: String,
+    title: String,
+    /// Index into the saved groups, for a group card.
+    group: Option<usize>,
+    /// The lights it drives (a group's members that are on the network now).
+    members: Vec<Arc<Light>>,
+}
+
+/// A small round fold button: a chevron that points down when open.
+fn chevron(ui: &mut egui::Ui, id: egui::Id, open: bool) -> egui::Response {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+    let resp = ui.interact(rect, id, Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let t = ui.ctx().animate_bool_with_time(id.with("o"), open, 0.15);
+    let p = ui.painter();
+    if resp.hovered() {
+        p.circle_filled(rect.center(), 10.0, theme::panel().gamma_multiply(0.9));
+    }
+    let col = if resp.hovered() { theme::text() } else { theme::caption() };
+    // rotate a ">" by 90 degrees as it opens
+    let a = t * std::f32::consts::FRAC_PI_2;
+    let rot = |v: Vec2| Vec2::new(v.x * a.cos() - v.y * a.sin(), v.x * a.sin() + v.y * a.cos());
+    let c = rect.center();
+    let pts = [Vec2::new(-2.0, -4.0), Vec2::new(2.5, 0.0), Vec2::new(-2.0, 4.0)];
+    let st = Stroke::new(1.8, col);
+    p.line_segment([c + rot(pts[0]), c + rot(pts[1])], st);
+    p.line_segment([c + rot(pts[1]), c + rot(pts[2])], st);
+    resp
+}
+
+/// A module's header: chevron, title, optional badge on the right, a rule,
+/// and the whole bar clickable to fold. Returns true when clicked.
+fn fold_bar(ui: &mut egui::Ui, title: &str, badge: Option<&str>, open: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let id = resp.id;
+    let t = ui.ctx().animate_bool_with_time(id.with("o"), open, 0.15);
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(rect, Rounding::same(4.0), theme::panel().gamma_multiply(0.6));
+    }
+    let col = if resp.hovered() { theme::text() } else { theme::caption() };
+    let a = t * std::f32::consts::FRAC_PI_2;
+    let rot = |v: Vec2| Vec2::new(v.x * a.cos() - v.y * a.sin(), v.x * a.sin() + v.y * a.cos());
+    let c = Pos2::new(rect.left() + 10.0, rect.center().y);
+    let st = Stroke::new(1.6, col);
+    let pts = [Vec2::new(-1.8, -3.6), Vec2::new(2.2, 0.0), Vec2::new(-1.8, 3.6)];
+    p.line_segment([c + rot(pts[0]), c + rot(pts[1])], st);
+    p.line_segment([c + rot(pts[1]), c + rot(pts[2])], st);
+    let galley = p.layout_no_wrap(
+        title.to_uppercase(),
+        FontId::proportional(11.5),
+        theme::text(),
+    );
+    let tx = rect.left() + 22.0;
+    let tw = galley.size().x;
+    p.galley(Pos2::new(tx, rect.center().y - galley.size().y / 2.0), galley, theme::text());
+    let mut rule_end = rect.right() - 4.0;
+    if let Some(b) = badge {
+        let g = p.layout_no_wrap(b.to_string(), FontId::proportional(10.0), theme::caption());
+        let bw = g.size().x;
+        p.galley(
+            Pos2::new(rect.right() - 6.0 - bw, rect.center().y - g.size().y / 2.0),
+            g,
+            theme::caption(),
+        );
+        rule_end = rect.right() - 14.0 - bw;
+    }
+    let rx = tx + tw + 10.0;
+    if rule_end > rx {
+        p.line_segment(
+            [Pos2::new(rx, rect.center().y), Pos2::new(rule_end, rect.center().y)],
+            Stroke::new(1.0, theme::edge().gamma_multiply(0.55)),
+        );
+    }
+    resp.clicked()
 }
