@@ -1,0 +1,9 @@
+*
+!native/src
+!native/Cargo.toml
+!native/Cargo.lock
+!packaging
+!images
+!audio
+!branding/vesper_icon_256.png
+!CREDITS.md

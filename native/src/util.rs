@@ -77,7 +77,8 @@ pub fn recv_until(
     }
 }
 
-/// Find the repo root holding the shared assets. The exe lives in
+/// Find the directory holding the shared assets: the repo root, or
+/// <prefix>/share/vesper when installed on Linux. In the repo the exe lives in
 /// native/target/release/, so walk ancestors (of both the exe and the cwd)
 /// until a directory containing audio/ + images/ appears.
 pub fn assets_root() -> PathBuf {
@@ -85,6 +86,8 @@ pub fn assets_root() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         for a in exe.ancestors().skip(1) {
             candidates.push(a.to_path_buf());
+            // Installed on Linux: /usr/bin/vesper -> /usr/share/vesper
+            candidates.push(a.join("share").join("vesper"));
         }
     }
     if let Ok(cwd) = std::env::current_dir() {

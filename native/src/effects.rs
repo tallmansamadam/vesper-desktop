@@ -24,6 +24,7 @@ pub enum Mode {
     Twinkle,
     Flicker,
     Strobe,
+    Haunt,
     Complement,
     Augment,
     Music,
@@ -39,6 +40,7 @@ impl Mode {
             Mode::Twinkle => "Twinkle",
             Mode::Flicker => "Flicker",
             Mode::Strobe => "Strobe",
+            Mode::Haunt => "Haunt",
             Mode::Complement => "Complement",
             Mode::Augment => "Augment",
             Mode::Music => "Music",
@@ -199,6 +201,14 @@ fn frame(mode: Mode, ctrl: &Controller, lights: &[Arc<Light>], t: f32, st: &mut 
                 }
             }
         }
+        Mode::Haunt => {
+            for (i, l) in lights.iter().enumerate() {
+                if let Some(&[h, s, b, k]) = st.base.get(&l.id) {
+                    let m = haunt_level(i as u32, t);
+                    ctrl.stream_color(l, h, s, (b as f32 * m) as u16, k, 90);
+                }
+            }
+        }
         Mode::Complement | Mode::Augment => {
             let Some((hue, sat, val)) = sample_screen() else { return };
             let (hue, sat, val) = if mode == Mode::Complement {
@@ -251,6 +261,74 @@ fn frame(mode: Mode, ctrl: &Controller, lights: &[Arc<Light>], t: f32, st: &mut 
                 ctrl.stream_color(l, hue, sat, (c[2] as f32 * m) as u16, c[3], 90);
             }
         }
+    }
+}
+
+/// A repeatable pseudo-random value in 0..1 for a bulb and time slot.
+fn hash01(a: u32, b: u32) -> f32 {
+    let mut x = a.wrapping_mul(0x9E37_79B1) ^ b.wrapping_mul(0x85EB_CA77) ^ 0x5bd1_e995;
+    x = (x ^ (x >> 15)).wrapping_mul(0x2C1B_3C6D);
+    x = (x ^ (x >> 12)).wrapping_mul(0x297A_2D39);
+    ((x ^ (x >> 15)) & 0xffff) as f32 / 65536.0
+}
+
+/// Haunt's brightness for bulb `i` at time `t`, as a fraction of the scene's
+/// own level. Mostly a slow breath, out of step between bulbs. Now and then
+/// one bulb stutters like a dying tube, and more rarely the whole room sags
+/// toward dark and creeps back. It only ever dims: nothing flashes above the
+/// scene, and the stutter steps slowly (about 3 a second), so it unsettles
+/// without strobing.
+fn haunt_level(i: u32, t: f32) -> f32 {
+    use std::f32::consts::TAU;
+    let breath = 0.78 + 0.22 * (TAU * t / (9.0 + 3.0 * hash01(i, 1)) + i as f32 * 2.4).sin();
+
+    // One slot per bulb every 8s, offset so they don't line up; about a third
+    // of them hold a stutter somewhere in the first few seconds.
+    let bt = t + 8.0 * hash01(i, 2);
+    let slot = (bt / 8.0) as u32;
+    let into = bt % 8.0;
+    let start = 5.0 * hash01(i, slot.wrapping_add(100));
+    let stutter = if hash01(i, slot.wrapping_add(9000)) < 0.35 && (start..start + 1.4).contains(&into) {
+        let step = ((into - start) / 0.16) as u32;
+        [0.12, 1.0, 0.35, 0.08, 0.8, 0.8, 0.1, 0.1, 0.6][step.min(8) as usize]
+    } else {
+        1.0
+    };
+
+    // The room: down over 1.5s, held near dark for 2s, back over 4s.
+    let room_slot = (t / 40.0) as u32;
+    let into = t % 40.0 - (12.0 + 18.0 * hash01(room_slot, 777));
+    let sag = match into {
+        x if !(0.0..7.5).contains(&x) => 0.0,
+        x if x < 1.5 => x / 1.5,
+        x if x < 3.5 => 1.0,
+        x => 1.0 - (x - 3.5) / 4.0,
+    };
+    breath * stutter * (1.0 - 0.85 * sag)
+}
+
+#[cfg(test)]
+mod haunt_tests {
+    use super::haunt_level;
+
+    #[test]
+    fn only_dims_and_does_stutter_and_sag() {
+        let at = |i: u32, n: u32| haunt_level(i, n as f32 * 0.1);
+        let (mut dark, mut calm, mut room_dark) = (0, 0, 0);
+        for n in 0..6000 {
+            let v: Vec<f32> = (0..8).map(|i| at(i, n)).collect();
+            assert!(v.iter().all(|m| (0.0..=1.0).contains(m)), "out of range: {v:?}");
+            if v.iter().all(|m| *m < 0.25) {
+                room_dark += 1;
+            } else if v.iter().any(|m| *m < 0.25) {
+                dark += 1;
+            } else {
+                calm += 1;
+            }
+        }
+        assert!(dark > 50, "bulbs never stutter ({dark})");
+        assert!(room_dark > 50, "the room never sags ({room_dark})");
+        assert!(calm > 3000, "should be calm most of the time ({calm}/6000)");
     }
 }
 

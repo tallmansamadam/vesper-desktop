@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use crate::color::rgb_to_hsbk;
 use crate::controller::Controller;
+use crate::effects::Mode;
 use crate::light::Light;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -84,7 +85,24 @@ pub static SCENES: &[Scene] = &[
     palette("Lantern Festival", 58.0, &[[255, 130, 40], [255, 80, 60], [255, 190, 90]]),
     palette("Bamboo Grove", 50.0, &[[70, 160, 70], [130, 200, 90], [30, 110, 70]]),
     palette("Starfall", 35.0, &[[60, 60, 170], [140, 120, 255], [230, 235, 255]]),
+
+    // --- occasions ----------------------------------------------------------
+    // Pumpkin orange leads; purple and slime green are the accents.
+    palette("Halloween", 45.0, &[[255, 95, 0], [130, 0, 220], [255, 130, 10], [80, 255, 0]]),
+    palette("Christmas", 60.0, &[[255, 0, 0], [0, 200, 40], [255, 180, 90]]),
+    // For playing horror games: dim enough that the screen stays the brightest
+    // thing in the room, in blood red, sickly green and cold moonlight.
+    palette("Survival Horror", 14.0, &[[200, 0, 0], [110, 190, 50], [70, 100, 200]]),
 ];
+
+/// The effect a scene starts by itself, for scenes that are about movement.
+/// Everything else stays still until the user picks an effect.
+pub fn scene_motion(name: &str) -> Option<Mode> {
+    match name {
+        "Survival Horror" => Some(Mode::Haunt),
+        _ => None,
+    }
+}
 
 /// Approximate RGB tints for white colour temperatures (tile art).
 fn white_tint(kelvin: u16) -> [u8; 3] {
@@ -147,6 +165,8 @@ pub fn scene_ambience(name: &str) -> &'static str {
         "Fireflies" => "cicadas", "Onsen" => "stream", "Shrine" => "chimes",
         "Koi Pond" => "stream", "Lantern Festival" => "crowd",
         "Bamboo Grove" => "leaves", "Starfall" => "deep_space",
+        "Halloween" => "night", "Christmas" => "chimes",
+        "Survival Horror" => "drone",
         _ => "warm",
     }
 }

@@ -1,6 +1,6 @@
 [package]
 name = "vesper"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 description = "Vesper - native multi-vendor smart light controller"
 
@@ -22,6 +22,10 @@ tray-icon = { version = "0.26", default-features = false, features = ["ksni"] }
 global-hotkey = "0.6"
 cpal = "0.15"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+
+# Screen-sync on X11. Already in the tree through winit.
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13"
 
 [profile.release]
 opt-level = 2

@@ -120,6 +120,12 @@ SCENES = [
      "colors": [(70, 160, 70), (130, 200, 90), (30, 110, 70)]},
     {"name": "Starfall",  "kind": "palette", "pct": 35,
      "colors": [(60, 60, 170), (140, 120, 255), (230, 235, 255)]},
+    {"name": "Halloween", "kind": "palette", "pct": 45,
+     "colors": [(255, 95, 0), (130, 0, 220), (255, 130, 10), (80, 255, 0)]},
+    {"name": "Christmas", "kind": "palette", "pct": 60,
+     "colors": [(255, 0, 0), (0, 200, 40), (255, 180, 90)]},
+    {"name": "Survival Horror", "kind": "palette", "pct": 14,
+     "colors": [(200, 0, 0), (110, 190, 50), (70, 100, 200)]},
 ]
 
 
@@ -202,6 +208,9 @@ QUERIES = {
     "Lantern Festival": "lantern festival",
     "Bamboo Grove": "bamboo",
     "Starfall":    "shooting stars night",
+    "Halloween":   "halloween",
+    "Christmas":   "christmas",
+    "Survival Horror": "horror",
 }
 
 
@@ -228,6 +237,8 @@ AMBIENCE = {
     "Fireflies": "cicadas",  "Onsen": "stream",       "Shrine": "chimes",
     "Koi Pond": "stream",    "Lantern Festival": "crowd",
     "Bamboo Grove": "leaves", "Starfall": "deep_space",
+    "Halloween": "night",    "Christmas": "chimes",
+    "Survival Horror": "drone",
 }
 
 # Synth simulacrum to use when a real recording (<key>.ogg) is unavailable.

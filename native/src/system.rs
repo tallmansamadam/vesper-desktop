@@ -49,6 +49,21 @@ fn load_icon(root: &Path) -> Option<tray_icon::Icon> {
     tray_icon::Icon::from_rgba(rgba.into_raw(), w, h).ok()
 }
 
+/// Whether global hotkeys can be registered here. On Linux the crate only
+/// speaks X11, and crashes the process when there's no X server to speak to,
+/// so check first. Under Wayland the grabs would only work while another X11
+/// window had focus, which is worse than not having them.
+fn hotkeys_usable() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::env::var_os("WAYLAND_DISPLAY").is_none() && x11rb::connect(None).is_ok()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
+    }
+}
+
 /// Drive every light to `on` (or flip them) off the UI thread.
 fn power(shared: &Shared, tx: &Sender<Msg>, ctx: &egui::Context, target: Option<bool>) {
     let lights = shared.lights.lock().unwrap().clone();
@@ -104,15 +119,16 @@ pub fn init(root: &Path, tx: Sender<Msg>, ctx: egui::Context, shared: Shared) ->
     let tray = builder.build().ok();
 
     // ---- global hotkeys ----
-    let (hotkeys, hk_alloff, hk_toggle) = match GlobalHotKeyManager::new() {
-        Ok(m) => {
+    let manager = if hotkeys_usable() { GlobalHotKeyManager::new().ok() } else { None };
+    let (hotkeys, hk_alloff, hk_toggle) = match manager {
+        Some(m) => {
             let off = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyO);
             let toggle = HotKey::new(Some(Modifiers::CONTROL | Modifiers::ALT), Code::KeyL);
             let _ = m.register(off);
             let _ = m.register(toggle);
             (Some(m), off.id(), toggle.id())
         }
-        Err(_) => (None, 0, 0),
+        None => (None, 0, 0),
     };
 
     // ---- poll thread: act on tray/menu/hotkey events immediately ----
@@ -122,6 +138,7 @@ pub fn init(root: &Path, tx: Sender<Msg>, ctx: egui::Context, shared: Shared) ->
     std::thread::spawn(move || {
         let restore = |ctx: &egui::Context| {
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
             ctx.request_repaint();
         };

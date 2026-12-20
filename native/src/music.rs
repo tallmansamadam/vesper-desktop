@@ -1,20 +1,43 @@
-//! Music reactivity: capture the PC's own audio output (WASAPI loopback, via
-//! cpal building an input stream on the default *output* device) and expose a
-//! smoothed loudness envelope for the Music light effect to follow.
+//! Music reactivity: capture the computer's own audio output and expose a
+//! smoothed loudness envelope for the Music light effect to follow. On Windows
+//! that's WASAPI loopback, via cpal building an input stream on the default
+//! *output* device. On Linux it's `parec` recording the default output's
+//! monitor, which works on both PipeWire and PulseAudio.
 //!
-//! The cpal stream runs its callback on the audio thread and writes the
-//! envelope into a shared atomic; the effect reads it. Everything degrades
+//! Capture runs on its own thread and writes the envelope into a shared
+//! atomic; the effect reads it. Everything degrades
 //! gracefully: if loopback can't be opened the level just stays at zero.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
+#[cfg(not(target_os = "linux"))]
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+
+#[cfg(not(target_os = "linux"))]
+pub const UNAVAILABLE: &str = "Couldn't capture system audio — play something first.";
+#[cfg(target_os = "linux")]
+pub const UNAVAILABLE: &str =
+    "Couldn't capture system audio. Try: sudo apt install pulseaudio-utils";
+
+/// Something that keeps capturing until dropped.
+#[cfg(not(target_os = "linux"))]
+type Capture = cpal::Stream;
+#[cfg(target_os = "linux")]
+struct Capture(std::process::Child);
+
+#[cfg(target_os = "linux")]
+impl Drop for Capture {
+    fn drop(&mut self) {
+        let _ = self.0.kill(); // its closed pipe ends the reader thread
+        let _ = self.0.wait();
+    }
+}
 
 pub struct Music {
     level: Arc<AtomicU32>, // milli 0..1000, smoothed loudness envelope
     tone: Arc<AtomicU32>,  // milli 0..1000, spectral balance: bass .. treble
-    stream: Option<cpal::Stream>,
+    stream: Option<Capture>,
 }
 
 impl Music {
@@ -41,24 +64,11 @@ impl Music {
         self.stream.is_some()
     }
 
-    /// Begin loopback capture. Returns false if no output device / loopback
-    /// isn't available, in which case the caller should report it.
-    pub fn start(&mut self) -> bool {
-        if self.stream.is_some() {
-            return true;
-        }
-        let host = cpal::default_host();
-        let Some(device) = host.default_output_device() else {
-            return false;
-        };
-        let Ok(supported) = device.default_output_config() else {
-            return false;
-        };
-        let fmt = supported.sample_format();
-        let cfg: cpal::StreamConfig = supported.into();
+    /// The analysis run on each captured buffer. `rate` is samples per second
+    /// across all channels.
+    fn analyser(&self, rate: f32) -> impl FnMut(&[f32]) + Send + 'static {
         let level = self.level.clone();
         let tone = self.tone.clone();
-        let rate = cfg.sample_rate.0 as f32 * cfg.channels as f32;
 
         // Fast attack, slow release so the lights punch on transients but ease
         // back down smoothly. Alongside the loudness we track a crude spectral
@@ -68,7 +78,7 @@ impl Music {
         let mut env = 0.0f32;
         let mut lp = 0.0f32;
         let mut tone_env = 0.5f32;
-        let analyse = move |buf: &[f32]| {
+        move |buf: &[f32]| {
             if buf.is_empty() {
                 return;
             }
@@ -104,7 +114,79 @@ impl Music {
                 tone_env += (t - tone_env) * coeff(0.45);
                 tone.store((tone_env * 1000.0) as u32, Ordering::Relaxed);
             }
+        }
+    }
+
+    /// Begin capturing the default output's monitor. Returns false if `parec`
+    /// is missing or can't reach a sound server.
+    #[cfg(target_os = "linux")]
+    pub fn start(&mut self) -> bool {
+        use std::io::Read;
+        use std::process::{Command, Stdio};
+
+        if self.stream.is_some() {
+            return true;
+        }
+        let child = Command::new("parec")
+            .args([
+                "--device=@DEFAULT_MONITOR@",
+                "--format=float32le",
+                "--rate=44100",
+                "--channels=2",
+                "--latency-msec=40",
+                "--client-name=Vesper",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn();
+        let Ok(mut child) = child else { return false };
+        let Some(mut out) = child.stdout.take() else { return false };
+        // With no sound server it exits almost at once.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        if !matches!(child.try_wait(), Ok(None)) {
+            return false;
+        }
+        let mut analyse = self.analyser(44100.0 * 2.0);
+        std::thread::spawn(move || {
+            let mut raw = [0u8; 8192];
+            let mut have = 0;
+            while let Ok(n) = out.read(&mut raw[have..]) {
+                if n == 0 {
+                    break;
+                }
+                have += n;
+                let whole = have - have % 4;
+                let samples: Vec<f32> = raw[..whole]
+                    .chunks_exact(4)
+                    .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                    .collect();
+                analyse(&samples);
+                raw.copy_within(whole..have, 0);
+                have -= whole;
+            }
+        });
+        self.stream = Some(Capture(child));
+        true
+    }
+
+    /// Begin loopback capture. Returns false if no output device / loopback
+    /// isn't available, in which case the caller should report it.
+    #[cfg(not(target_os = "linux"))]
+    pub fn start(&mut self) -> bool {
+        if self.stream.is_some() {
+            return true;
+        }
+        let host = cpal::default_host();
+        let Some(device) = host.default_output_device() else {
+            return false;
         };
+        let Ok(supported) = device.default_output_config() else {
+            return false;
+        };
+        let fmt = supported.sample_format();
+        let cfg: cpal::StreamConfig = supported.into();
+        let analyse = self.analyser(cfg.sample_rate.0 as f32 * cfg.channels as f32);
 
         let err = |e| eprintln!("music: stream error: {e}");
         let stream = match fmt {

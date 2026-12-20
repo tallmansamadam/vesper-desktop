@@ -42,6 +42,35 @@ native\target\release\vesper.exe     # native
 python lifx_gui.py                   # python original
 ```
 
+### Raspberry Pi and Debian
+
+Vesper runs on 64-bit Raspberry Pi OS / Debian 12 (Bookworm) or newer. Build
+the package on any machine with Docker:
+
+```sh
+docker buildx build -f packaging/linux/Dockerfile --output dist .
+```
+
+Copy `dist/vesper_<version>_arm64.deb` to the Pi and install it there:
+
+```sh
+sudo apt install ./vesper_*_arm64.deb
+```
+
+It appears in the menu under Accessories, or run `vesper`. From a terminal or
+over SSH, with no desktop needed:
+
+```sh
+vesper --discover                 # list the lights it can reach
+vesper --apply "Survival Horror"  # apply a scene ("All Off" also works)
+```
+
+What differs from Windows: closing the window quits (schedules still fire,
+through systemd user timers); screen sync reads the screen with `grim` on
+Wayland; Music uses `parec` from `pulseaudio-utils`; and the global hotkeys
+need an X11 session (Raspberry Pi OS uses Wayland by default). For an ordinary Debian PC, add
+`--build-arg ARCH=amd64` to the build.
+
 Hit **Discover**. Lights from every brand appear together, each card tagged with
 its vendor. `vesper.exe --discover out.txt` runs a headless discovery +
 ack-verification pass and writes the result to a file (diagnostic).
@@ -62,10 +91,13 @@ gitignored.
 
 ## Features
 
-- **33 scenes** with anime artwork; palette scenes re-shuffle colours across
+- **43 scenes** with artwork, including Halloween, Christmas and Survival
+  Horror (dim red, green and moonlight that starts the Haunt effect by
+  itself); palette scenes re-shuffle colours across
   your bulbs on every tap. Right-click a tile to re-roll its image.
 - **Live effects** — breathe, flow, undulate (breathe + flow: colours drift
-  while brightness swells as a travelling wave), flicker, strobe — that animate
+  while brightness swells as a travelling wave), chase, twinkle, flicker, strobe, haunt (uneasy breathing, with the odd bulb
+  stuttering and the room sagging toward dark) — that animate
   the *current* scene's colours, capped at each bulb's set brightness, with a
   live speed knob.
 - **Screen sync** — samples your screen and drives the lights to complement or
@@ -86,11 +118,13 @@ gitignored.
 | `native/src/lifx.rs` | `lifx_lan.py` | LIFX LAN protocol (ack+retry, VPN-aware discovery) |
 | `native/src/{hue,wiz,yeelight,nanoleaf,govee}.rs` | same `.py` | Per-brand providers |
 | `native/src/scenes.rs` | `scenes.py` | Scene catalogue, palettes, shuffle, ambience map |
-| `native/src/effects.rs` | `effects.py` | Live effects + screen-sync (GDI capture in `screen.rs`) |
+| `native/src/effects.rs` | `effects.py` | Live effects + screen-sync (screen capture in `screen.rs`) |
 | `native/src/main.rs` + `knob.rs` | `lifx_gui.py` | The UI (egui / Tkinter) |
 | `native/src/ambience.rs` | GUI's `Ambience` | Audio loops (rodio / VLC) |
 | — | `art.py` `fetch_photos.py` | Gradient art + scene photo fetching (asset tooling) |
 | — | `ambience.py` | Synthesises the audio loops in `audio/` |
+| — | `gen_scene_tiles.py` | Draws the Halloween, Christmas and Survival Horror tiles |
+| `packaging/linux/` | — | Debian package for Raspberry Pi and PC |
 | — | `branding/gen_logo.py` | Generates the Vesper logo + all app icons |
 
 ## Reliability notes

@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Vesper
+Comment=Control your smart lights
+Exec=vesper
+Icon=vesper
+Terminal=false
+Categories=Utility;
+Keywords=lights;lamp;LIFX;Hue;WiZ;Govee;Nanoleaf;Yeelight;scenes;
+StartupWMClass=vesper

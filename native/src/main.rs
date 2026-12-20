@@ -54,7 +54,7 @@ use crate::controller::{merge, sort_lights, Controller};
 use crate::effects::{Driver, Mode};
 use crate::knob::{knob, toggle};
 use crate::light::Light;
-use crate::scenes::{apply_scene, scene_ambience, tile_stops, Scene, SCENES};
+use crate::scenes::{apply_scene, scene_ambience, scene_motion, tile_stops, Scene, SCENES};
 
 const TILE_W: f32 = 152.0;
 const TILE_H: f32 = 84.0;
@@ -75,6 +75,8 @@ enum Msg {
     Refresh,
     Texture(&'static str, TextureHandle),
     PlayAmbience(&'static str),
+    /// A scene with its own effect has finished applying.
+    SceneMotion(usize),
     Rediscover,
     SunriseDone,
     AddLight(Arc<Light>),
@@ -398,8 +400,9 @@ struct VesperApp {
     manual_ip: String,
     dialog: Option<Dialog>,
     knob_guide: Option<KnobGuide>,
-    /// Cleared once the window has been placed on-screen (see `place_window`).
-    needs_placing: bool,
+    /// Frames left to try placing the window on-screen (see `place_window`);
+    /// zero once it's done.
+    placing_frames: u8,
     layout_logged: bool,
     /// When the UI began assembling itself under the fading splash.
     intro_start: Option<Instant>,
@@ -414,6 +417,9 @@ struct VesperApp {
     /// A group whose name is being edited: (card key, text so far, whether
     /// the field has been given focus yet).
     renaming: Option<(String, String, bool)>,
+    /// The scene most recently clicked, until anything else is done: a scene
+    /// with its own effect only starts it if it's still the one wanted.
+    applying: Option<usize>,
     /// Wheel/picker-debounced commits: key -> (due, action).
     pending: HashMap<String, (Instant, Act)>,
 }
@@ -450,6 +456,8 @@ impl VesperApp {
             },
         );
         let music = music::Music::new();
+
+        single::raise_on_relaunch(&cc.egui_ctx);
 
         let mut app = VesperApp {
             ctrl,
@@ -501,7 +509,7 @@ impl VesperApp {
             manual_ip: String::new(),
             dialog: None,
             knob_guide: (!saved.knob_guide_seen).then(KnobGuide::new),
-            needs_placing: true,
+            placing_frames: 120,
             layout_logged: false,
             intro_start: None,
             scene_flash: None,
@@ -510,6 +518,7 @@ impl VesperApp {
             pickers: HashMap::new(),
             drag: None,
             renaming: None,
+            applying: None,
             pending: HashMap::new(),
         };
         // Put the restored audio state back on the engines.
@@ -534,30 +543,47 @@ impl VesperApp {
 
     // -- plumbing ----------------------------------------------------------
 
-    /// Centre the window on the monitor, and never let it start above or left
-    /// of the origin - that placed the title bar and left edge off-screen,
-    /// where they can't be grabbed. Runs once, as soon as the monitor size is
-    /// known (it isn't on the very first frame).
+    /// Fit the window to the monitor and centre it, never letting it start
+    /// above or left of the origin - that placed the title bar and left edge
+    /// off-screen, where they can't be grabbed. Runs once, as soon as the
+    /// monitor size is known (it isn't on the very first frame).
+    ///
+    /// Waiting means redrawing continuously, so it's capped: Wayland never
+    /// tells a window where it is, and waiting for that forever kept the app
+    /// drawing flat out while idle.
     fn place_window(&mut self, ctx: &egui::Context) {
-        if !self.needs_placing {
+        if self.placing_frames == 0 {
             return;
         }
+        self.placing_frames -= 1;
+        // The compositor places windows there; only the size is ours to set.
+        let wayland = cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_some();
         let (monitor, outer) = ctx.input(|i| {
             (
                 i.viewport().monitor_size,
                 i.viewport().outer_rect.map(|r| r.size()),
             )
         });
-        let (Some(monitor), Some(size)) = (monitor, outer) else {
+        let outer = if wayland { Some(ctx.screen_rect().size()) } else { outer };
+        let (Some(monitor), Some(mut size)) = (monitor, outer) else {
             ctx.request_repaint(); // sizes not published yet; try next frame
             return;
         };
-        let pos = Pos2::new(
-            ((monitor.x - size.x) * 0.5).max(0.0),
-            ((monitor.y - size.y) * 0.5).max(0.0),
-        );
-        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
-        self.needs_placing = false;
+        self.placing_frames = 0;
+        // Leave room for a title bar and a panel.
+        let tallest = monitor.y - 80.0;
+        if size.y > tallest && tallest > 0.0 {
+            size.y = tallest;
+            let inner = Vec2::new(ctx.screen_rect().width(), tallest);
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(inner));
+        }
+        if !wayland {
+            let pos = Pos2::new(
+                ((monitor.x - size.x) * 0.5).max(0.0),
+                ((monitor.y - size.y) * 0.5).max(0.0),
+            );
+            ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(pos));
+        }
     }
 
     /// Push the mixer down to the two audio engines: each bus is scaled by the
@@ -749,6 +775,7 @@ impl VesperApp {
     }
 
     fn act(&mut self, ctx: &egui::Context, act: Act) {
+        self.applying = None;
         match act {
             Act::Discover => self.spawn_discover(ctx),
             Act::AllPower(on) => {
@@ -840,6 +867,7 @@ impl VesperApp {
                     self.set_status("No lights yet — hit Discover.", true);
                     return;
                 }
+                self.applying = Some(i);
                 let sc = &SCENES[i];
                 let stops = tile_stops(sc);
                 let mid = stops[stops.len() / 2];
@@ -856,6 +884,9 @@ impl VesperApp {
                     let _ = tx.send(Msg::PlayAmbience(scene_ambience(name)));
                     let _ = tx.send(Msg::Status(format!("Scene: {name}"), false));
                     let _ = tx.send(Msg::Refresh);
+                    if scene_motion(name).is_some() {
+                        let _ = tx.send(Msg::SceneMotion(i));
+                    }
                     ctx2.request_repaint();
                 });
             }
@@ -997,10 +1028,16 @@ impl VesperApp {
                     self.set_status("No lights yet — hit Discover.", true);
                     return;
                 }
+                if matches!(mode, Mode::Complement | Mode::Augment)
+                    && screen::sample_screen().is_none()
+                {
+                    self.set_status(screen::UNAVAILABLE, true);
+                    return;
+                }
                 if mode == Mode::Music {
                     if !self.music.start() {
                         self.set_status(
-                            "Couldn't capture system audio — play something first.",
+                            music::UNAVAILABLE,
                             true,
                         );
                         return;
@@ -1140,6 +1177,15 @@ impl VesperApp {
                     self.textures.insert(name, tex);
                 }
                 Msg::PlayAmbience(key) => self.audio.play(key),
+                // The scene has landed, so its colours are there to animate.
+                Msg::SceneMotion(i) => {
+                    if self.applying == Some(i) {
+                        self.applying = None;
+                        if let Some(mode) = scene_motion(SCENES[i].name) {
+                            self.driver.start(mode, self.ctrl.clone(), self.lights.clone());
+                        }
+                    }
+                }
                 Msg::Rediscover => self.spawn_discover(ctx),
                 Msg::SunriseDone => self.sunrise_stop = None,
                 Msg::AddLight(l) => {
@@ -2092,6 +2138,9 @@ impl VesperApp {
                             let r = self.pill(ui, "Twinkle",
                                 self.driver.mode == Some(Mode::Twinkle));
                             if r.clicked() { acts.push(Act::Motion(Mode::Twinkle)); }
+                            let r = self.pill(ui, "Haunt",
+                                self.driver.mode == Some(Mode::Haunt));
+                            if r.clicked() { acts.push(Act::Motion(Mode::Haunt)); }
                         });
                         ui.add_space(12.0); // room for the connectors
                         let mid_x = (breathe_rect.center().x + flow_rect.center().x) * 0.5;
@@ -3012,8 +3061,7 @@ impl VesperApp {
         });
         ui.label(
             RichText::new(
-                "Runs via Windows Task Scheduler — fires even when Vesper is closed, \
-                 while you're signed in.",
+                schedule::NOTE,
             )
             .size(9.5)
             .color(theme::caption()),
@@ -3034,8 +3082,11 @@ impl eframe::App for VesperApp {
         }
 
         // Close button minimises to the tray instead of quitting (unless the
-        // tray's Quit was chosen, which sets really_quit).
-        if ctx.input(|i| i.viewport().close_requested())
+        // tray's Quit was chosen, which sets really_quit). Not on Linux: many
+        // desktops there show no tray icon, and Wayland can't hide a window,
+        // so the app could end up running with no way to reach it.
+        if cfg!(not(target_os = "linux"))
+            && ctx.input(|i| i.viewport().close_requested())
             && !self.really_quit.load(Ordering::Relaxed)
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -3331,6 +3382,7 @@ fn main() -> eframe::Result<()> {
         let name = args.get(2).cloned().unwrap_or_default();
         let ctrl = Controller::new(&config::dir());
         let lights = ctrl.discover_with_known(&known::load());
+        let n = lights.len();
         if name.eq_ignore_ascii_case("All Off") || name.eq_ignore_ascii_case("off") {
             ctrl.each(&lights, |_, l| ctrl.set_power(l, false, 400));
         } else if let Some(sc) = SCENES.iter().find(|s| s.name == name) {
@@ -3339,7 +3391,11 @@ fn main() -> eframe::Result<()> {
             custom::load(&config::file("custom_scenes.json")).iter().find(|c| c.name == name)
         {
             custom::apply(&ctrl, &lights, cs, true);
+        } else {
+            eprintln!("No scene called \"{name}\".");
+            std::process::exit(2);
         }
+        println!("{name}: sent to {n} light(s).");
         return Ok(());
     }
 
@@ -3640,11 +3696,12 @@ fn main() -> eframe::Result<()> {
                 ack
             ));
         }
-        let path = args
-            .get(2)
-            .cloned()
-            .unwrap_or_else(|| "discover_out.txt".into());
-        let _ = std::fs::write(path, out);
+        match args.get(2) {
+            Some(path) => drop(std::fs::write(path, out)),
+            // The Windows build is a GUI program with no console to print to.
+            None if cfg!(windows) => drop(std::fs::write("discover_out.txt", out)),
+            None => print!("{out}"),
+        }
         return Ok(());
     }
     // Past the headless modes: only one GUI at a time. A second launch brings
@@ -3660,8 +3717,10 @@ fn main() -> eframe::Result<()> {
     // a comfortable size rather than a required one.
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([660.0, 900.0])
-        .with_min_inner_size([430.0, 520.0])
-        .with_title("Vesper");
+        .with_min_inner_size([430.0, 380.0])
+        .with_title("Vesper")
+        // Matches vesper.desktop, so Linux panels show the right icon.
+        .with_app_id("vesper");
     if let Some(icon) = load_icon(&root) {
         viewport = viewport.with_icon(Arc::new(icon));
     }
