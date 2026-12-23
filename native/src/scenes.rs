@@ -38,7 +38,7 @@ const fn palette(name: &'static str, pct: f32, colors: &'static [[u8; 3]]) -> Sc
 }
 
 pub static SCENES: &[Scene] = &[
-    white("Relax", 28.0, 2300),
+    white("Relax", 28.0, 2100),
     white("Reading", 70.0, 2700),
     white("Focus", 100.0, 4800),
     white("Energize", 100.0, 6500),

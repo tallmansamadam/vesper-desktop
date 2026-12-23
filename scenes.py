@@ -38,7 +38,7 @@ _WHITE_TINTS = {
 
 SCENES = [
     # --- whites -------------------------------------------------------------
-    {"name": "Relax",      "kind": "white", "pct": 28,  "kelvin": 2300},
+    {"name": "Relax",      "kind": "white", "pct": 28,  "kelvin": 2100},
     {"name": "Reading",    "kind": "white", "pct": 70,  "kelvin": 2700},
     {"name": "Focus",      "kind": "white", "pct": 100, "kelvin": 4800},
     {"name": "Energize",   "kind": "white", "pct": 100, "kelvin": 6500},
