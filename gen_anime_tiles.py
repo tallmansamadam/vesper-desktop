@@ -6,14 +6,15 @@ it can be redistributed with the app. The two-wall tiles are lit in the colours
 their scene puts on the walls: the first wall from the left, the second from
 the right.
 
-Run:   python gen_anime_tiles.py [scene name ...]        (needs Pillow)
+Run:   python gen_anime_tiles.py [scene name ...]        (needs Pillow, numpy)
 """
 
 import math
 import random
 import sys
 
-from PIL import Image, ImageChops, ImageDraw, ImageFilter
+import numpy as np
+from PIL import Image, ImageChops, ImageDraw, ImageEnhance, ImageFilter
 
 import gen_scene_tiles
 from gen_scene_tiles import H, W, disc, finish, glow, vgrad
@@ -80,20 +81,83 @@ def bokeh(im, rng, colours, n, box, r=(8, 30), blur=5):
     return glow(im, dots, blur)
 
 
-def place(im, layer, left, right, ink=(18, 12, 26), edge=7):
-    """Put a character on the picture: ink outline, then coloured light from
-    each side, strongest along the edge that faces it."""
+def paint(im, brushes=(44, 24, 11), seed=1):
+    """Repaint the picture in brush strokes: broad ones first, then finer ones
+    only where the broad ones lost something. Strokes follow the contours."""
+    rng = np.random.default_rng(seed)
+    out = im.filter(ImageFilter.GaussianBlur(brushes[0] / 2))
+    for w in brushes:
+        ref = im.filter(ImageFilter.GaussianBlur(w / 4))
+        src = np.asarray(ref).astype(float)
+        lum = np.asarray(ref.convert("L").filter(ImageFilter.GaussianBlur(w / 2))).astype(float)
+        gy, gx = np.gradient(lum)
+        err = np.abs(src - np.asarray(out)).sum(2)
+        step = max(3, int(w * .55))
+        ys, xs = np.mgrid[0:H:step, 0:W:step]
+        pts = np.stack([xs.ravel(), ys.ravel()], 1) + rng.integers(-step // 2, step // 2 + 1, (xs.size, 2))
+        pts = np.clip(pts, 0, (W - 1, H - 1))
+        rng.shuffle(pts)
+        d = ImageDraw.Draw(out)
+        for x, y in pts:
+            if w != brushes[0] and err[y, x] < 26:
+                continue
+            u, v = -gy[y, x], gx[y, x]
+            m = math.hypot(u, v)
+            a = math.atan2(v, u) if m > .15 else .5 + rng.normal(0, .5)
+            a += rng.normal(0, .16)
+            n = w * rng.uniform(.8, 1.9)
+            c = tuple(int(q) for q in np.clip(src[y, x] * rng.normal(1, .055) + rng.normal(0, 3.5, 3), 0, 255))
+            dx, dy, r = math.cos(a) * n, math.sin(a) * n, w * .3
+            d.line((x - dx, y - dy, x + dx, y + dy), fill=c, width=max(2, int(w * .6)))
+            disc(d, x - dx, y - dy, r, c)
+            disc(d, x + dx, y + dy, r, c)
+    return out
+
+
+def backdrop(im):
+    """The scenery: lightly brushed and a touch out of focus behind the figure."""
+    return Image.blend(im, paint(im, (18, 9)), .5).filter(ImageFilter.GaussianBlur(2))
+
+
+def grade(im):
+    """The finish the fetched tiles share: bloom, deep shadows, rich colour."""
+    im = Image.blend(im, paint(im, (9, 5), 9), .3)
+    hot = im.point(lambda v: max(0, v - 120) * 2)
+    im = ImageChops.screen(im, hot.filter(ImageFilter.GaussianBlur(34)).point(lambda v: int(v * .38)))
+    a = np.asarray(im).astype(float) / 255
+    a = a * .62 + .38 * a * a * (3 - 2 * a)              # a gentle S-curve
+    yy, xx = np.mgrid[0:H, 0:W]
+    a *= (1 - .42 * np.clip(np.hypot((xx - W / 2) / W, (yy - H * .45) / H) * 1.5 - .28, 0, 1))[..., None]
+    a *= (1 - .34 * np.clip((yy / H - .45) / .55, 0, 1))[..., None]
+    im = Image.fromarray((np.clip(a, 0, 1) * 255).astype("uint8"))
+    return ImageEnhance.Color(im).enhance(1.14)
+
+
+def place(im, layer, left, right, ink=(18, 12, 26), edge=3):
+    """Put a character on the picture, modelled by coloured light from each
+    side: airbrushed volume, a glow on the lit edges, a soft dark contour."""
     a = layer.getchannel("A")
-    if edge:
-        im.paste(ink, (0, 0), a.filter(ImageFilter.MaxFilter(edge)))
-    body = layer.convert("RGB")
-    wash = hgrad(mix((255, 255, 255), left, .24), mix((255, 255, 255), right, .24))
-    body = ImageChops.multiply(body, wash)
-    for c, dx in ((left, 11), (right, -11)):
-        shifted = ImageChops.offset(a, dx, 5)
-        rim = ImageChops.subtract(a, shifted).filter(ImageFilter.GaussianBlur(2))
-        body = ImageChops.screen(body, Image.composite(Image.new("RGB", (W, H), c), Image.new("RGB", (W, H)), rim))
-    im.paste(body, (0, 0), a)
+    im.paste(mix(ink, right, .12), (0, 0), a.filter(ImageFilter.MaxFilter(edge)).filter(ImageFilter.GaussianBlur(2)))
+    body = np.asarray(layer.convert("RGB")).astype(float) / 255
+    al = np.asarray(a).astype(float) / 255
+    form = np.zeros((H, W))
+    side = np.zeros((H, W))
+    for r, k in ((14, .4), (40, .6)):
+        b = np.asarray(a.filter(ImageFilter.GaussianBlur(r))).astype(float) / 255
+        form += k * np.clip(b * 2 - 1, 0, 1)
+        side += k * np.gradient(b, axis=1) * r * 2.2
+    lc, rc = np.array(left) / 255, np.array(right) / 255
+    yy = np.mgrid[0:H, 0:W][0] / H
+    shade = (.50 + .44 * form) * (1.08 - .34 * yy)
+    lit = body * shade[..., None]
+    lit *= 1 - .20 * (1 - (lc + rc) / 2)                       # ambient tint
+    for c, s in ((lc, np.clip(side, 0, 1)), (rc, np.clip(-side, 0, 1))):
+        lit += s[..., None] * c * (.10 + .62 * body)
+    for c, dx in ((lc, 9), (rc, -9)):
+        rim = ImageChops.subtract(a, ImageChops.offset(a, dx, 5)).filter(ImageFilter.GaussianBlur(4))
+        lit += (np.asarray(rim).astype(float) / 255 * .75)[..., None] * c * (.18 + .82 * body)
+    out = Image.fromarray((np.clip(lit * al[..., None], 0, 1) * 255).astype("uint8"))
+    im.paste(out, (0, 0), a)
     return im
 
 
@@ -102,122 +166,117 @@ def place(im, layer, left, right, ink=(18, 12, 26), edge=7):
 SKIN, SKIN_SH = (255, 226, 208), (246, 194, 178)
 
 
-def person(x, y, s, hair, eye, top, style="long", mood="smile", tilt=0, trim=None, extra=None, look=0):
-    """Head and shoulders, face centred on (x, y); s is roughly the face's
-    half-height in pixels. Returns a transparent layer."""
+def profile(x, y, s, facing, hair, eye, top, style="bob", mood="calm", reach=None, extra=None):
+    """Someone seen from the side, absorbed in the scene. Head centred on
+    (x, y), s roughly its half-height, facing -1 for left and 1 for right.
+    reach is where the near hand goes, in the same units. Transparent layer."""
     im = Image.new("RGBA", (W, H))
     d = ImageDraw.Draw(im)
-    ca, sa = math.cos(math.radians(tilt)), math.sin(math.radians(tilt))
     k = s / 100
 
-    def T(pts, head=True):
-        out = []
-        for q in pts:
-            u, v = q[0], q[1]
-            if head:
-                u, v = u * ca - v * sa, u * sa + v * ca
-            out.append((x + u * k, y + v * k) + tuple(q[2:]))
-        return out
+    def T(pts):          # drawn facing left, mirrored for right
+        return [(x - q[0] * k * facing, y + q[1] * k) + tuple(q[2:]) for q in pts]
 
-    def shape(pts, c, head=True):
-        d.polygon(curve(T(pts, head)), fill=c)
+    def shape(pts, c):
+        d.polygon(curve(T(pts)), fill=c)
 
-    def line(pts, c, w, head=True):
-        d.line(curve(T(pts, head), False), fill=c, width=max(1, int(w * k)), joint="curve")
+    def line(pts, c, w):
+        d.line(curve(T(pts), False), fill=c, width=max(1, int(w * k)), joint="curve")
 
-    dark, lite = mix(hair, (30, 8, 50), .42), mix(hair, (255, 255, 255), .45)
+    def soft(pts, c, blur, strength, inside):
+        m = Image.new("L", (W, H))
+        ImageDraw.Draw(m).polygon(curve(T(pts)), fill=int(255 * strength))
+        im.paste(c + (255,), (0, 0), ImageChops.multiply(m.filter(ImageFilter.GaussianBlur(blur * k)), inside))
+
+    dark, lite = mix(hair, (24, 8, 44), .5), mix(hair, (255, 255, 255), .4)
     ink = mix(hair, (20, 8, 28), .8)
-    trim = trim or mix(top, (255, 255, 255), .6)
-
-    # hair behind the head
+    # hair hanging behind
     if style == "long":
-        shape([(-96, -40), (-122, 60), (-118, 190), (-150, 330, 1), (-90, 300), (-70, 345, 1), (0, 280),
-               (72, 345, 1), (92, 300), (152, 330, 1), (118, 190), (122, 60), (96, -40), (0, -130)], dark)
+        shape([(40, -90), (112, -30), (124, 90), (150, 220), (196, 380, 1), (120, 330), (96, 390, 1), (50, 260), (20, 90)], dark)
     elif style == "blown":
-        shape([(-96, -40), (-104, 60), (-84, 130), (0, 150), (90, 130), (190, 150), (330, 90, 1), (250, 70),
-               (390, 0, 1), (240, 0), (340, -80, 1), (190, -60), (90, -100), (0, -130)], dark)
+        shape([(30, -110), (130, -96), (220, -40), (330, -60), (430, -10, 1), (320, -10), (400, 60, 1), (270, 40), (330, 130, 1),
+               (190, 90), (110, 110), (20, 80)], dark)
     elif style == "float":
-        shape([(-96, -40), (-130, 50), (-120, 150), (0, 170), (120, 150), (130, 50), (96, -40), (0, -130)], dark)
-        for m in (-1, 1):
-            for a, b, c in ((-30, -70, 210), (40, 20, 262), (110, 130, 236), (150, 220, 170)):
-                shape([(m * 70, a - 34), (m * c * .6, b - 40), (m * c * .85, b - 4), (m * c * 1.12, b - 46, 1),
-                       (m * c * .92, b + 34), (m * c * .6, b + 14), (m * 70, a + 40)], hair if a in (40, 150) else dark)
-    elif style == "bob":
-        shape([(-98, -30), (-116, 50), (-104, 112), (-60, 128, 1), (0, 110), (60, 128, 1), (104, 112), (116, 50),
-               (98, -30), (0, -130)], dark)
-    elif style == "tails":
-        for m in (-1, 1):
-            shape([(m * 80, -80), (m * 170, -90), (m * 212, 30), (m * 190, 160), (m * 226, 290, 1), (m * 140, 210),
-                   (m * 128, 80), (m * 100, -10)], dark)
-            shape([(m * 100, -66), (m * 160, -70), (m * 188, 30), (m * 172, 130), (m * 146, 60), (m * 120, 0)], hair)
-        shape([(-96, -30), (-100, 70), (0, 100), (100, 70), (96, -30), (0, -130)], dark)
-    elif style == "bun":
-        shape([(-40, -190), (0, -212), (42, -190), (50, -145), (0, -110), (-50, -145)], hair)
-        shape([(-96, -30), (-98, 60), (0, 90), (98, 60), (96, -30), (0, -130)], dark)
-    else:   # short
-        shape([(-98, -30), (-104, 40), (-70, 84, 1), (0, 60), (70, 84, 1), (104, 40), (98, -30), (0, -130)], dark)
+        for a, b, c in ((-90, -190, 210), (-30, -90, 290), (40, 10, 320), (90, 120, 260), (120, 220, 170)):
+            shape([(40, a - 40), (c * .5, b - 10), (c * .8, b + 24), (c, b - 34, 1), (c * .84, b + 62), (c * .45, b + 50), (30, a + 50)],
+                  dark if a in (-30, 90) else hair)
+    elif style == "tail":
+        shape([(70, -90), (130, -120), (196, -60), (214, 60), (180, 170), (214, 270, 1), (140, 190), (142, 60), (110, -20)], dark)
+    # neck, body
+    shape([(-34, 84), (-30, 130), (-46, 180), (44, 190), (22, 140), (26, 50)], SKIN_SH)
+    shape([(-40, 158), (-82, 206), (-104, 300), (-92, 420), (-104, 720), (170, 720), (172, 340), (140, 226), (88, 168), (44, 134),
+           (0, 176)], top)
+    shape([(60, 200), (140, 226), (172, 340), (170, 720), (80, 720), (96, 420)], mix(top, (16, 6, 36), .4))
+    for u, v in ((-60, 380), (-20, 430), (30, 470)):
+        line([(u, v), (u + 40, v + 60), (u + 52, v + 160)], mix(top, (16, 6, 36), .3), 7)
+    line([(-42, 160), (-2, 178), (44, 138)], mix(top, (255, 255, 255), .5), 11)
 
-    # neck, shoulders, clothes
-    shape([(-34, 70), (-34, 150), (-60, 190), (60, 190), (34, 150), (34, 70)], SKIN_SH, False)
-    shape([(-40, 142), (-120, 172), (-190, 215), (-222, 330), (-235, 700), (235, 700), (222, 330), (190, 215),
-           (120, 172), (40, 142), (0, 200, 1)], top, False)
-    shape([(60, 160), (120, 172), (190, 215), (222, 330), (235, 700), (120, 700), (140, 380), (120, 260)],
-          mix(top, (20, 8, 40), .28), False)
-    line([(-42, 142), (0, 204, 1), (42, 142)], trim, 13, False)
-
-    # face, and the shadow the fringe throws on it
-    face = [(-82, -30), (-81, 18), (-62, 66), (-26, 100), (0, 110), (26, 100), (62, 66), (81, 18), (82, -30),
-            (50, -95), (0, -108), (-50, -95)]
-    if style in ("short", "bun", "tails"):
-        for m in (-1, 1):
-            shape([(m * 78, 0), (m * 100, -8), (m * 98, 26), (m * 78, 42)], SKIN_SH)
+    # face
+    face = [(-70, -54), (-78, -20), (-76, 4), (-80, 20), (-97, 41, 1), (-82, 48), (-86, 57), (-79, 62), (-83, 69), (-74, 77),
+            (-74, 92), (-58, 104), (-24, 92), (14, 66), (40, 30), (40, -60), (-20, -100)]
     shape(face, SKIN)
-    shape([(-82, -40), (-80, 0), (-50, -14), (-20, -2), (10, -16), (44, -2), (80, 2), (82, -40), (0, -108)], SKIN_SH)
-
-    # eyes
-    for m in (-1, 1):
-        ex, ey = m * 39, 27
-        if mood == "closed":
-            line([(ex - 25, ey + 2), (ex, ey + 16), (ex + 25, ey + 2)], ink, 8)
-            line([(ex + m * 24, ey + 3), (ex + m * 33, ey + 9)], ink, 6)
-        else:
-            shape([(ex - 25, ey - 8), (ex - 16, ey - 28), (ex + 16, ey - 28), (ex + 25, ey - 8), (ex + 17, ey + 25),
-                   (ex - 17, ey + 25)], (255, 252, 250))
-            ix = ex + look
-            shape([(ix - 18, ey), (ix, ey - 30), (ix + 18, ey), (ix, ey + 28)], mix(eye, (15, 5, 35), .5))
-            shape([(ix - 15, ey + 8), (ix, ey - 4), (ix + 15, ey + 8), (ix, ey + 26)], eye)
-            shape([(ix - 9, ey + 17), (ix, ey + 11), (ix + 9, ey + 17), (ix, ey + 24)], mix(eye, (255, 255, 255), .55))
-            shape([(ix - 7, ey - 2), (ix, ey - 14), (ix + 7, ey - 2), (ix, ey + 8)], (22, 10, 30))
-            shape([(ix - 14, ey - 13), (ix - 7, ey - 22), (ix, ey - 13), (ix - 7, ey - 4)], (255, 255, 255))
-            shape([(ex - m * 26, ey - 12), (ex - m * 10, ey - 33), (ex + m * 16, ey - 33), (ex + m * 36, ey - 16, 1),
-                   (ex + m * 24, ey - 4), (ex + m * 14, ey - 22), (ex - m * 8, ey - 24)], ink)
-        line([(ex - 20, ey - 48 + (5 if m > 0 else 0)), (ex, ey - 53), (ex + 20, ey - 48 + (0 if m > 0 else 5))],
-             mix(hair, (30, 8, 40), .6), 5)
-        blush = Image.new("RGBA", (W, H))
-        q = T([(ex + m * 12, 56)])[0]
-        ImageDraw.Draw(blush).ellipse((q[0] - 20 * k, q[1] - 10 * k, q[0] + 20 * k, q[1] + 10 * k), fill=(255, 110, 110, 110))
-        im.alpha_composite(blush.filter(ImageFilter.GaussianBlur(5 * k)))
-    # nose and mouth
-    line([(1, 56), (5, 62), (0, 64)], (214, 140, 130), 4)
-    if mood == "open":
-        shape([(-17, 74), (0, 71), (17, 74), (9, 94), (-9, 94)], (170, 40, 56))
-        shape([(-9, 88), (0, 83), (9, 88), (0, 95)], (246, 128, 128))
-    elif mood == "smirk":
-        line([(-13, 82), (4, 84), (19, 75)], (176, 74, 78), 5)
+    fm = Image.new("L", (W, H))
+    ImageDraw.Draw(fm).polygon(curve(T(face)), fill=255)
+    soft([(-90, -70), (-84, -8), (-50, 8), (-20, 34), (0, 80), (60, 80), (50, -110)], (206, 126, 130), 9, .8, fm)
+    soft([(-60, 112), (-30, 88), (20, 60), (40, 90), (0, 120)], (200, 120, 132), 8, .8, fm)
+    soft([(-70, 42), (-52, 36), (-36, 44), (-50, 56)], (255, 104, 104), 6, .7, fm)
+    if mood == "closed":
+        line([(-76, 20), (-60, 27), (-42, 18)], ink, 7)
     else:
-        line([(-15, 78), (0, 86), (15, 78)], (176, 74, 78), 5)
+        shape([(-72, 8), (-62, -8), (-40, 4), (-46, 28), (-62, 34)], (244, 226, 226))
+        shape([(-72, 14), (-62, -7), (-46, 12), (-52, 36), (-64, 36)], mix(eye, (10, 4, 30), .62))
+        shape([(-68, 24), (-60, 14), (-50, 24), (-58, 35)], mix(eye, (255, 255, 255), .15))
+        disc(d, *T([(-63, 6)])[0], 4.5 * k, (255, 255, 255))
+        shape([(-82, 6, 1), (-68, -14), (-46, -13), (-22, 10, 1), (-42, -2), (-64, -4)], ink)
+    line([(-79, -20), (-62, -27), (-42, -20)], mix(hair, (30, 8, 40), .6), 5)
+    if mood == "sing":
+        shape([(-88, 55), (-70, 56), (-62, 66), (-72, 78), (-84, 74)], (120, 20, 40))
+    else:
+        line([(-82, 62), (-68, 62)], (170, 70, 78), 4)
 
-    # fringe and side locks
-    shape([(-104, 30), (-98, 90, 1), (-80, 40), (-72, -10), (-60, 26, 1), (-40, -22), (-22, 22, 1), (0, -26),
-           (20, 12, 1), (36, -28), (58, 26, 1), (70, -14), (82, 40), (98, 92, 1), (106, 30), (106, -50), (70, -116),
-           (0, -138), (-70, -116), (-106, -50)], hair)
-    for u in (-44, 6, 48):
-        line([(u * .3, -118), (u * .8, -70), (u, -26)], dark, 4)
-    # the shine band
-    shape([(-84, -62), (-52, -86), (-46, -66, 1), (-30, -92), (-12, -72, 1), (6, -96), (28, -72, 1), (44, -90),
-           (60, -68, 1), (84, -64), (62, -104), (0, -116), (-62, -104)], mix(hair, lite, .7))
+    # hair over the head
+    back = {"bob": [(104, 40), (100, 104), (70, 122, 1), (30, 96), (14, 118, 1)], "short": [(100, 20), (84, 66, 1), (56, 50), (40, 78, 1)],
+            "tail": [(92, 0), (70, 40, 1), (44, 30), (30, 62, 1)], "bun": [(92, 0), (70, 40, 1), (44, 30), (30, 62, 1)]}.get(
+                style, [(112, 60), (100, 150), (60, 170, 1), (30, 120), (18, 140, 1)])
+    shape([(-80, -30, 1), (-84, -84), (-40, -128), (30, -132), (88, -92)] + back +
+          [(4, 50), (0, 10), (-16, 44, 1), (-28, -6), (-46, 14, 1), (-54, -26), (-72, 4, 1), (-74, -30)], hair)
+    if style == "bun":
+        shape([(56, -120), (76, -176), (128, -170), (138, -118), (96, -92)], hair)
+    if style == "tail":
+        shape([(66, -110), (90, -120), (104, -88), (84, -74)], (226, 60, 84))
+
+    # strands, kept to where there is hair
+    px = np.asarray(im)
+    hm = np.zeros((H, W), bool)
+    for c in (hair, dark):
+        hm |= (px[..., :3] == np.array(c)).all(2) & (px[..., 3] > 0)
+    hm = Image.fromarray((hm * 255).astype("uint8"))
+    rng = random.Random(int(x + s))
+    strands = im.copy()
+    g = ImageDraw.Draw(strands)
+    for i in range(260):
+        u, w = rng.uniform(-1, 1), rng.uniform(-90, 130)
+        if i % 3:
+            p = [(24, -132), (24 + u * 62, -104), (24 + u * 88, -40), (22 + u * 88, 30), (26 + u * 92, 120)]
+        elif style in ("blown", "float"):
+            p = [(60, w * .7), (150, w * .8), (260, w * .6), (420, w * .5)]
+        else:
+            p = [(60 + u * 30, -80), (104 + u * 34, 40), (116 + u * 40, 190), (150 + u * 50, 390)]
+        q = rng.random()
+        c = mix(dark, (12, 4, 24), .5 * q) if q < .55 else mix(hair, lite, (q - .55) * 1.4)
+        g.line(curve(T(p), False), fill=c, width=max(1, int(rng.uniform(1.5, 6) * k)))
+    im.paste(Image.blend(im, strands, .55), (0, 0), hm)
+    soft([(-70, -70), (-30, -100), (30, -104), (84, -70), (70, -58), (24, -84), (-26, -80), (-62, -54)], lite, 7, .6, hm)
+    soft([(20, 60), (60, 20), (130, 40), (240, 400), (0, 400)], mix(dark, (8, 2, 20), .5), 24, .6, hm)
+    if reach:
+        hx, hy = reach
+        ex, ey = (hx + 60) / 2 + 24, max(hy, 300) + 60
+        sl = mix(top, (255, 255, 255), .08)
+        line([(70, 230), (ex + 14, ey), (hx + 34, hy + 8)], mix(top, (16, 6, 36), .55), 74)
+        line([(66, 226), (ex + 10, ey - 6), (hx + 34, hy + 4)], sl, 60)
+        shape([(hx + 34, hy - 18), (hx + 4, hy - 20), (hx - 22, hy - 6), (hx - 18, hy + 14), (hx + 10, hy + 22), (hx + 36, hy + 20)], SKIN)
     if extra:
-        extra(im, shape, line, T, k)
+        extra(shape, line)
     return im
 
 
@@ -275,7 +334,7 @@ def horizon():
         x = 330 + rng.gauss(0, 30 + f * 130)
         d.ellipse((x - w, y, x + w, y + 2 + f * 7), fill=(255, 232, 170))
     d.polygon(curve([(420, 700, 1), (560, 580), (760, 566), (980, 548), (1300, 520, 1), (1300, 720, 1)]), fill=(26, 14, 44))
-    return place(im, from_behind(800, 572, 1.55, (52, 28, 62), (236, 226, 240)), (255, 150, 90), (120, 90, 230))
+    return place(backdrop(im), from_behind(800, 572, 1.55, (52, 28, 62), (236, 226, 240)), (255, 150, 90), (120, 90, 230))
 
 
 def fire_and_ice():
@@ -297,10 +356,8 @@ def fire_and_ice():
         tip = (x + a * h, H - h - 30)
         d.polygon([(x - w, H), (x - w * .8, H - h * .75), tip, (x, H)], fill=(150, 222, 255))
         d.polygon([(x + w, H), (x + w * .8, H - h * .68), tip, (x, H)], fill=(48, 124, 226))
-    im = place(im, person(345, 330, 158, (226, 52, 26), (255, 160, 20), (120, 20, 24), "long", "smirk", 5, (255, 190, 70), look=5),
-               (255, 170, 60), (255, 110, 60))
-    im = place(im, person(872, 330, 158, (164, 218, 255), (40, 120, 255), (34, 62, 140), "bob", "smile", -5, look=-5),
-               (120, 190, 255), (90, 200, 255))
+    im = place(backdrop(im), profile(330, 300, 122, 1, (216, 44, 24), (255, 160, 20), (112, 18, 24), "long"), (255, 120, 30), (255, 190, 90))
+    im = place(im, profile(888, 300, 122, -1, (150, 206, 250), (40, 120, 255), (34, 62, 140), "bob"), (150, 210, 255), (60, 150, 255))
     im = bokeh(im, rng, [(255, 170, 40), (255, 90, 0)], 40, (0, 40, 560, H), (4, 10), 3)
     return sparkle(im, [(rng.uniform(660, W), rng.uniform(20, 560), rng.uniform(10, 26)) for _ in range(22)], (226, 246, 255))
 
@@ -326,17 +383,12 @@ def hearth():
     d.line((150, 606, 430, 580), fill=(66, 30, 20), width=40)
     d.line((160, 578, 420, 612), fill=(92, 44, 26), width=36)
 
-    def mug(_im, shape, line, T, k):
-        shape([(-215, 700), (-228, 300), (-150, 190), (-60, 178), (-30, 260), (0, 420), (30, 260), (60, 178), (150, 190),
-               (228, 300), (215, 700)], (176, 52, 48), False)
-        for u in (-170, -105, 105, 170):
-            line([(u * .75, 196), (u, 330), (u, 600)], (232, 160, 96), 9, False)
-        shape([(-46, 190), (46, 190), (42, 282), (-42, 282)], (250, 240, 226), False)
-        shape([(-46, 190), (0, 180), (46, 190), (0, 202)], (96, 48, 30), False)
-        for m in (-1, 1):
-            shape([(m * 80, 250), (m * 44, 226), (m * 28, 248), (m * 44, 276), (m * 84, 296)], SKIN, False)
-    im = place(im, person(830, 262, 145, (120, 66, 44), (200, 110, 40), (176, 52, 48), "bob", "closed", -4, extra=mug),
-               (255, 150, 50), (170, 100, 60))
+    def mug(shape, line):
+        shape([(-196, 292), (-132, 292), (-138, 372), (-190, 372)], (244, 230, 212))
+        shape([(-196, 292), (-164, 284), (-132, 292), (-164, 302)], (92, 46, 30))
+        shape([(-150, 320), (-120, 318), (-112, 340), (-146, 352)], SKIN)
+    im = place(backdrop(im), profile(860, 276, 88, -1, (112, 62, 44), (200, 110, 40), (168, 52, 48), "bob", "closed", (-130, 340), mug),
+               (255, 150, 50), (110, 60, 50))
     cat = Image.new("RGBA", (W, H))
     c = ImageDraw.Draw(cat)
     c.polygon(curve([(500, 700, 1), (496, 560), (530, 490), (520, 440), (526, 392, 1), (558, 420), (590, 420), (620, 392, 1),
@@ -344,7 +396,7 @@ def hearth():
     for ex in (552, 594):
         c.line(curve([(ex - 11, 456), (ex, 464), (ex + 11, 456)], False), fill=(250, 200, 110), width=6)
     im = place(im, cat, (255, 150, 50), (120, 70, 60))
-    im = glow(im, lambda g: g.line(curve([(832, 440), (812, 400), (846, 372), (830, 340)], False), fill=(150, 130, 120), width=14), 9)
+    im = glow(im, lambda g: g.line(curve([(716, 516), (700, 480), (730, 450), (714, 410)], False), fill=(150, 130, 120), width=14), 9)
     return bokeh(im, rng, [(255, 160, 40)], 34, (120, 120, 760, 520), (3, 7), 2)
 
 
@@ -389,7 +441,7 @@ def movie_night():
         c.polygon([(u, 500), (u + 16, 500), (u + 13, 640), (u + 1, 640)], fill=(224, 50, 50))
     for _ in range(26):
         disc(c, rng.uniform(560, 650), rng.uniform(472, 506), 15, rng.choice([(255, 240, 190), (255, 224, 150)]))
-    im = place(im, lay, (255, 150, 90), (255, 150, 90))
+    im = place(backdrop(im), lay, (255, 150, 90), (255, 150, 90))
     d = ImageDraw.Draw(im)
     d.rounded_rectangle((120, 590, 1096, 760), 50, fill=(74, 26, 40))
     d.rounded_rectangle((120, 590, 1096, 606), 8, fill=(150, 60, 70))
@@ -418,13 +470,12 @@ def dinner_party():
         d.ellipse((x - 48, y, x + 48, y + 88), fill=(255, 208, 130))
         for u in (-26, 0, 26):
             d.arc((x - abs(u) - 2, y, x + abs(u) + 2, y + 88), 0, 360, fill=(232, 150, 80), width=3)
-    im = place(im, person(300, 300, 130, (72, 42, 52), (150, 80, 50), (238, 196, 150), "bun", "closed", 6), (255, 130, 80), (255, 190, 120))
-    im = place(im, person(640, 296, 130, (240, 176, 96), (70, 150, 120), (172, 62, 70), "long", "open", -3), (255, 180, 110), (255, 180, 110))
-    im = place(im, person(975, 300, 130, (62, 74, 110), (90, 130, 220), (92, 122, 120), "short", "smile", -6, look=-5), (255, 190, 120), (255, 130, 80))
+    im = place(backdrop(im), profile(250, 288, 88, 1, (72, 42, 52), (150, 80, 50), (226, 180, 136), "bun", "closed", (-170, 300)), (150, 70, 60), (255, 190, 110))
+    im = place(im, profile(966, 288, 88, -1, (62, 74, 110), (90, 130, 220), (92, 122, 120), "short", reach=(-170, 300)), (255, 190, 110), (150, 70, 60))
     d = ImageDraw.Draw(im)
     d.rectangle((0, 546, W, H), fill=(140, 66, 44))
     d.rectangle((0, 546, W, 560), fill=(226, 134, 84))
-    for x, c in ((180, (190, 40, 40)), (610, (40, 80, 130)), (1040, (190, 40, 40))):
+    for x, c in ((400, (190, 40, 40)), (816, (40, 80, 130))):
         d.pieslice((x - 98, 430, x + 98, 610), 0, 180, fill=c)
         d.ellipse((x - 98, 492, x + 98, 546), fill=(255, 206, 120))
         for u in (-44, 6, 48):
@@ -432,7 +483,7 @@ def dinner_party():
         disc(d, x - 24, 515, 9, (255, 150, 30))
         im = glow(im, lambda g: g.line(curve([(x, 490), (x - 18, 440), (x + 16, 410), (x, 370)], False), fill=(120, 100, 90), width=20), 14)
         d = ImageDraw.Draw(im)
-    for x in (396, 824):
+    for x in (562, 654):
         d.rectangle((x - 13, 470, x + 13, 560), fill=(255, 242, 220))
         im = glow(im, lambda g: disc(g, x, 440, 60, (255, 150, 40)), 26)
         d = ImageDraw.Draw(im)
@@ -465,17 +516,15 @@ def speakeasy():
         d.polygon([(x - 26, 56), (x + 26, 56), (x + 78, 116), (x - 78, 116)], fill=(10, 110, 70))
         d.ellipse((x - 40, 100, x + 40, 132), fill=(255, 240, 180))
 
-    def vest(_im, shape, line, T, k):
-        shape([(-60, 165), (-104, 240), (-120, 700), (120, 700), (104, 240), (60, 165), (0, 330, 1)], (34, 40, 48), False)
-        line([(0, 335), (0, 700)], (200, 160, 80), 5, False)
-        shape([(0, 176), (-48, 150), (-52, 202), (0, 186), (52, 202), (48, 150)], (20, 140, 88), False)
-        shape([(-11, 166), (11, 166), (11, 192), (-11, 192)], (14, 96, 62), False)
-    im = place(im, person(608, 262, 150, (74, 48, 40), (40, 190, 120), (244, 240, 232), "short", "smirk", -4, extra=vest),
-               (60, 210, 130), (255, 170, 70))
+    def waistcoat(shape, line):
+        shape([(-50, 168), (-84, 240), (-92, 420), (-100, 720), (60, 720), (44, 400), (30, 180), (-10, 230)], (30, 36, 46))
+        shape([(-60, 160), (-34, 172), (-62, 200), (-70, 178)], (20, 150, 92))
+    im = place(backdrop(im), profile(742, 268, 88, -1, (70, 46, 40), (40, 190, 120), (236, 230, 220), "short", "calm", (-170, 300), waistcoat),
+               (60, 220, 140), (255, 160, 60))
     d = ImageDraw.Draw(im)
     d.rectangle((0, 566, W, H), fill=(92, 46, 24))
     d.rectangle((0, 566, W, 582), fill=(236, 156, 80))
-    for x, c in ((330, (255, 160, 30)), (890, (60, 230, 140))):
+    for x, c in ((470, (255, 160, 30)), (980, (60, 230, 140))):
         im = glow(im, lambda g: disc(g, x, 440, 90, c), 40, .7)
         d = ImageDraw.Draw(im)
         d.polygon([(x - 78, 390), (x + 78, 390), (x, 490)], fill=mix(c, (255, 255, 255), .15))
@@ -497,15 +546,13 @@ def velvet_lounge():
     im = glow(im, lambda g: g.polygon([(700, -60), (760, -60), (1010, H), (250, H)], fill=(120, 56, 76)), 34)
     im = bokeh(im, rng, [(255, 90, 120), (200, 60, 255), (255, 190, 120)], 26, (0, 30, W, 560), (10, 34), 4)
 
-    def gown(_im, shape, line, T, k):
-        line([(-34, 152), (0, 164), (34, 152)], (255, 226, 150), 9, False)
-        shape([(-12, 162), (0, 158), (12, 162), (0, 186)], (255, 70, 110), False)
-        shape([(70, -92), (96, -128), (122, -98), (152, -84), (122, -56), (104, -26), (78, -50), (50, -66)], (226, 20, 62))
-        shape([(84, -84), (100, -100), (116, -80), (98, -62)], (150, 0, 44))
-        for m in (-1, 1):
-            shape([(m * 90, 74), (m * 96, 100), (m * 88, 108), (m * 82, 100)], (255, 226, 150))
-    im = place(im, person(690, 276, 152, (44, 24, 56), (214, 60, 130), (150, 10, 62), "long", "open", 6, (255, 150, 170), gown, -4),
-               (255, 70, 110), (190, 60, 255))
+    def jewels(shape, line):
+        shape([(20, -60), (40, -104), (74, -84), (106, -76), (82, -46), (68, -14), (42, -34), (8, -38)], (232, 20, 62))
+        shape([(36, -58), (54, -74), (70, -56), (52, -36)], (130, 0, 40))
+        shape([(20, 58), (28, 84), (18, 98), (10, 84)], (255, 226, 150))
+        line([(-42, 156), (-4, 174), (42, 140)], (255, 220, 140), 7)
+    im = place(backdrop(im), profile(770, 270, 100, -1, (50, 28, 62), (214, 60, 130), (156, 12, 64), "long", "sing", (-196, 230), jewels),
+               (255, 80, 120), (170, 60, 255))
     lay = Image.new("RGBA", (W, H))
     c = ImageDraw.Draw(lay)
     c.line((440, 480, 440, 700), fill=(150, 140, 160), width=17)
@@ -513,8 +560,8 @@ def velvet_lounge():
     for y in range(318, 470, 24):
         c.rounded_rectangle((388, y, 492, y + 12), 6, fill=(84, 74, 100))
     c.rectangle((431, 292, 449, 488), fill=(236, 232, 244))
-    im = place(im, lay, (255, 120, 150), (220, 130, 255))
-    return sparkle(im, [(470, 312, 30), (850, 150, 22), (250, 160, 18), (1040, 300, 20)], (255, 236, 240))
+    im = place(im, ImageChops.offset(lay, 118, 0), (255, 120, 150), (220, 130, 255))
+    return sparkle(im, [(580, 312, 22), (850, 150, 22), (250, 160, 18), (1040, 300, 20)], (255, 236, 240))
 
 
 def cathedral():
@@ -562,7 +609,7 @@ def cathedral():
     for a, b, c in (((62, 298), (330, 640), (150, 10, 40)), ((440, 776), (430, 786), (190, 120, 40)), ((918, 1154), (586, 886), (20, 50, 170))):
         im = glow(im, lambda g: g.polygon([(a[0], 200), (a[1], 200), (b[1], H), (b[0], H)], fill=tuple(v // 2 for v in c)), 22)
         im = glow(im, lambda g: g.ellipse((b[0], 572, b[1], 668), fill=c), 18)
-    im = place(im, from_behind(608, 652, 1.42, (236, 226, 246), (30, 24, 60)), (255, 70, 80), (90, 130, 255), edge=9)
+    im = place(backdrop(im), from_behind(608, 652, 1.42, (236, 226, 246), (30, 24, 60)), (255, 70, 80), (90, 130, 255))
     return bokeh(im, rng, [(255, 220, 140)], 40, (300, 60, 920, 560), (3, 7), 2)
 
 
@@ -584,10 +631,8 @@ def coral_reef():
         branch(x2, y2, a + .46, l * .72, w * .76, c)
     for x, l, c in ((60, 90, (0, 130, 150)), (330, 70, (30, 90, 170)), (820, 80, (150, 60, 130)), (1010, 74, (30, 90, 170))):
         branch(x, 690, -1.55, l, 22, c)
-    im = place(im, person(600, 292, 142, (30, 196, 190), (255, 110, 90), (250, 246, 240), "float", "smile", -6, (255, 120, 100),
-                          lambda _i, shape, line, T, k: shape([(-112, -70), (-92, -112), (-68, -92), (-44, -110), (-46, -70),
-                                                               (-62, -46), (-92, -44)], (255, 130, 110))),
-               (60, 230, 230), (255, 130, 110))
+    im = place(backdrop(im), profile(690, 340, 92, -1, (28, 176, 172), (255, 110, 90), (240, 236, 230), "float"),
+               (90, 240, 240), (255, 130, 110))
     d = ImageDraw.Draw(im)
     for x, l, c in ((130, 124, (255, 104, 90)), (1100, 134, (255, 120, 84)), (960, 84, (255, 90, 140)), (290, 76, (255, 170, 90))):
         branch(x, 700, -1.57, l, 36, c)
@@ -622,7 +667,7 @@ def wisteria():
         d.rectangle((u - 8, v - 104, u + 8, v), fill=red)
     d.line([(u, v - 98) for u, v in arch], fill=red, width=16)
     d.line([(u, v - 58) for u, v in arch], fill=red, width=9)
-    im = place(im, from_behind(650, 526, 1.24, (58, 34, 78), (112, 78, 206)), (170, 230, 150), (190, 140, 255))
+    im = place(backdrop(im), from_behind(650, 526, 1.24, (58, 34, 78), (112, 78, 206)), (170, 230, 150), (190, 140, 255))
     # her parasol, seen from behind
     lay = Image.new("RGBA", (W, H))
     c = ImageDraw.Draw(lay)
@@ -688,18 +733,13 @@ def vaporwave():
             mx, my = x + math.cos(a) * 92 * s, y + math.sin(a) * 110 * s - 14
             d.polygon(curve([(x, y - 9, 1), (mx, my - 20), (ex, ey, 1), (mx, my + 20), (x, y + 9, 1)]), fill=(28, 6, 62))
 
-    def shades(_im, shape, line, T, k):
-        for m in (-1, 1):
-            shape([(m * 8, 4), (m * 74, 0), (m * 72, 44), (m * 44, 62), (m * 14, 46)], (30, 10, 60))
-            shape([(m * 14, 28), (m * 70, 26), (m * 66, 43), (m * 42, 56), (m * 18, 42)], (255, 70, 170))
-            shape([(m * 14, 9), (m * 69, 5), (m * 70, 24), (m * 14, 26)], (60, 190, 255))
-        line([(-34, 14), (-50, 40)], (255, 255, 255), 6)
-        line([(50, 12), (34, 38)], (255, 255, 255), 6)
-        line([(-16, 14), (16, 14)], (30, 10, 60), 8)
-        shape([(-70, 210), (-30, 230), (-40, 420), (-100, 420)], (255, 80, 180), False)
-        shape([(70, 210), (30, 230), (40, 420), (100, 420)], (120, 70, 240), False)
-    return place(im, person(608, 296, 150, (110, 236, 240), (255, 80, 180), (252, 246, 255), "blown", "smirk", -5, (255, 80, 180), shades),
-                 (255, 60, 160), (60, 200, 255))
+    def shades(shape, line):
+        shape([(-92, -4), (-46, -6), (-44, 22), (-62, 36), (-84, 28)], (26, 8, 52))
+        shape([(-86, 2), (-52, 0), (-51, 18), (-64, 28), (-80, 22)], (255, 80, 180))
+        shape([(-84, 2), (-54, 0), (-54, 10), (-82, 12)], (90, 210, 255))
+        line([(-46, 0), (20, 6)], (26, 8, 52), 8)
+    return place(backdrop(im), profile(690, 292, 104, -1, (90, 220, 230), (255, 80, 180), (240, 232, 250), "blown", extra=shades),
+                 (255, 70, 170), (60, 190, 255))
 
 
 def arcade():
@@ -734,44 +774,37 @@ def arcade():
         d.line((x - w, y0, x - w, H), fill=c, width=7)
         d.line((x + w, y0, x + w, H), fill=c, width=7)
 
-    def phones(_im, shape, line, T, k):
-        line([(-104, 0), (-106, -70), (-62, -134), (0, -152), (62, -134), (106, -70), (104, 0)], (250, 250, 255), 19)
-        for m in (-1, 1):
-            shape([(m * 88, -26), (m * 126, -22), (m * 130, 36), (m * 90, 44)], pink if m < 0 else cyan)
-            shape([(m * 102, -8), (m * 118, -6), (m * 118, 22), (m * 102, 24)], (255, 255, 255))
-        line([(-120, 200), (-128, 600)], cyan, 12, False)
-        line([(120, 200), (128, 600)], pink, 12, False)
-    im = place(im, person(608, 286, 150, (255, 214, 92), (0, 170, 255), (46, 30, 92), "tails", "open", 5, (0, 224, 255), phones), pink, cyan)
-    return sparkle(im, [(430, 70, 24), (786, 60, 30), (760, 470, 18), (450, 440, 18)], (255, 255, 255))
+    def phones(shape, line):
+        line([(10, 6), (4, -80), (24, -140)], (245, 245, 255), 16)
+        shape([(-22, -14), (10, -34), (40, -12), (40, 32), (8, 50), (-22, 30)], pink)
+        shape([(-6, -2), (10, -12), (24, 0), (24, 20), (8, 28), (-6, 20)], (255, 255, 255))
+    im = place(backdrop(im), profile(612, 288, 92, 1, (236, 190, 84), (0, 170, 255), (52, 34, 104), "tail", reach=(-215, 210), extra=phones), pink, cyan)
+    return sparkle(im, [(430, 70, 24), (786, 60, 30), (470, 470, 16)], (255, 255, 255))
 
 
 def halloween():
     """A witch between the jack-o'-lantern and the haunted house."""
-    def witch(_im, shape, line, T, k):
-        shape([(-60, 150), (-150, 180), (-120, 330), (0, 230, 1), (120, 330), (150, 180), (60, 150), (0, 190)], (255, 120, 20), False)
-        shape([(-176, -52), (-90, -88), (0, -98), (90, -88), (176, -52), (90, -46), (0, -56), (-90, -46)], (50, 24, 84))
-        shape([(-86, -78, 1), (-58, -150), (-20, -226), (62, -262, 1), (40, -206), (62, -150), (86, -78, 1), (0, -92)], (74, 36, 120))
-        shape([(-84, -80, 1), (-74, -112), (0, -126), (74, -112), (84, -80, 1), (0, -94)], (255, 130, 20))
-        shape([(-17, -122), (17, -122), (17, -90), (-17, -90)], (255, 226, 90))
+    def hat(shape, line):
+        shape([(-160, -40), (-60, -78), (40, -90), (150, -70), (190, -30), (90, -44), (0, -50), (-80, -40)], (54, 26, 90))
+        shape([(-72, -70, 1), (-50, -140), (0, -220), (90, -262, 1), (62, -200), (78, -140), (104, -72, 1), (20, -86)], (76, 38, 124))
+        shape([(-72, -70, 1), (-64, -104), (10, -120), (90, -106), (104, -72, 1), (20, -86)], (255, 130, 20))
     im = gen_scene_tiles.halloween()
-    im = place(im, person(620, 338, 138, (176, 110, 240), (110, 230, 60), (58, 28, 96), "long", "open", 5, (120, 255, 60), witch, -3),
-               (255, 140, 30), (150, 60, 255))
+    im = place(backdrop(im), profile(640, 352, 88, -1, (150, 92, 220), (110, 230, 60), (66, 32, 108), "long", extra=hat),
+               (255, 140, 30), (140, 70, 255))
     return sparkle(im, [(440, 90, 20), (800, 420, 16), (1010, 160, 18)], (190, 255, 130))
 
 
 def christmas():
     """Wrapped up warm between the tree and the cabin."""
-    def winter(_im, shape, line, T, k):
-        shape([(-96, 108), (0, 136), (96, 108), (112, 160), (60, 196), (0, 200), (-60, 196), (-112, 160)], (30, 150, 80), False)
-        shape([(30, 170), (88, 164), (100, 330), (40, 336)], (24, 126, 66), False)
-        for v in (220, 270):
-            line([(36, v), (96, v - 4)], (240, 246, 240), 11, False)
-        shape([(-100, -62), (-84, -130), (-20, -182), (60, -190), (138, -120), (160, -20), (124, -40), (96, -62), (0, -84)], (214, 26, 40))
-        shape([(-112, -52), (-108, -92), (0, -114), (108, -92), (112, -52), (0, -76)], (250, 250, 255))
-        shape([(126, -40), (160, -52), (186, -20), (164, 14), (130, 4)], (250, 250, 255))
     im = gen_scene_tiles.christmas()
-    im = place(im, person(720, 316, 140, (246, 214, 150), (40, 170, 110), (206, 34, 46), "bob", "smile", -5, (250, 250, 255), winter),
-               (255, 120, 90), (255, 200, 120))
+    def winter(shape, line):
+        shape([(-60, 116), (0, 134), (50, 100), (78, 140), (40, 190), (-20, 200), (-68, 170)], (30, 140, 78))
+        shape([(40, 150), (92, 160), (120, 320), (66, 330)], (24, 116, 64))
+        shape([(-78, -46), (-70, -120), (0, -170), (90, -160), (170, -80), (176, 0), (140, -30), (100, -50), (10, -70)], (208, 26, 40))
+        shape([(-94, -36), (-92, -72), (0, -96), (96, -80), (112, -44), (20, -58)], (246, 246, 252))
+        shape([(146, -10), (180, -18), (200, 14), (176, 42), (146, 28)], (246, 246, 252))
+    im = place(backdrop(im), profile(650, 344, 88, -1, (222, 176, 110), (40, 170, 110), (196, 32, 44), "bob", extra=winter),
+               (255, 170, 90), (120, 150, 220))
     d = ImageDraw.Draw(im)
     rng = random.Random(5)
     for _ in range(26):
@@ -788,4 +821,4 @@ TILES = {
 
 if __name__ == "__main__":
     for name in sys.argv[1:] or TILES:
-        finish(TILES[name](), name.lower().replace(" ", "_"))
+        finish(grade(TILES[name]()), name.lower().replace(" ", "_"))
