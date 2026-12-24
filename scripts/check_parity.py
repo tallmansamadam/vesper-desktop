@@ -22,7 +22,7 @@ def norm(kind, pct, kelvin=None, rgb=None, colors=None):
         "pct": float(pct),
         "kelvin": int(kelvin) if kind == "white" else None,
         "rgb": tuple(rgb) if kind == "color" else None,
-        "colors": tuple(tuple(c) for c in colors) if kind == "palette" else None,
+        "colors": tuple(tuple(c) for c in colors) if kind in ("palette", "walls") else None,
     }
 
 
@@ -70,7 +70,7 @@ def load_rust(path):
     body = text[text.index("pub static SCENES"):]
     body = body[: body.index("\n];")]
     scenes = {}
-    for m in re.finditer(r"\b(white|color|palette)\(", body):
+    for m in re.finditer(r"\b(white|color|palette|walls)\(", body):
         args, _ = call_args(body, m.end())
         a = split_args(args)
         name, pct = a[0].strip('"'), a[1]
@@ -80,7 +80,7 @@ def load_rust(path):
             scenes[name] = norm("color", pct, rgb=ints(a[2]))
         else:
             n = ints(a[2])
-            scenes[name] = norm("palette", pct, colors=[n[i:i + 3] for i in range(0, len(n), 3)])
+            scenes[name] = norm(m.group(1), pct, colors=[n[i:i + 3] for i in range(0, len(n), 3)])
     return scenes
 
 
@@ -117,7 +117,7 @@ def load_dart(path):
             scenes[name] = norm("color", pct, rgb=ints(named["rgb"]))
         else:
             n = ints(named["colors"])
-            scenes[name] = norm("palette", pct, colors=[n[i:i + 3] for i in range(0, len(n), 3)])
+            scenes[name] = norm(kind, pct, colors=[n[i:i + 3] for i in range(0, len(n), 3)])
     return scenes
 
 

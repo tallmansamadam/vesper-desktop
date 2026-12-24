@@ -91,10 +91,12 @@ gitignored.
 
 ## Features
 
-- **43 scenes** with artwork, including Halloween, Christmas and Survival
+- **55 scenes** with artwork, including Halloween, Christmas and Survival
   Horror (dim red, green and moonlight that starts the Haunt effect by
   itself); palette scenes re-shuffle colours across
-  your bulbs on every tap. Right-click a tile to re-roll its image.
+  your bulbs on every tap. Twelve are laid out for two facing walls of four
+  sconces: name the lights "Den 1" to "Den 8" (any room name), 1-4 on one
+  wall and 5-8 on the other. Right-click a tile to re-roll its image.
 - **Live effects** — breathe, flow, undulate (breathe + flow: colours drift
   while brightness swells as a travelling wave), chase, twinkle, flicker, strobe, haunt (uneasy breathing, with the odd bulb
   stuttering and the room sagging toward dark) — that animate
@@ -123,7 +125,7 @@ gitignored.
 | `native/src/ambience.rs` | GUI's `Ambience` | Audio loops (rodio / VLC) |
 | — | `art.py` `fetch_photos.py` | Gradient art + scene photo fetching (asset tooling) |
 | — | `ambience.py` | Synthesises the audio loops in `audio/` |
-| — | `gen_scene_tiles.py` | Draws the Halloween, Christmas and Survival Horror tiles |
+| — | `gen_scene_tiles.py` | Draws the Halloween, Christmas, Survival Horror and two-wall tiles |
 | `packaging/linux/` | — | Debian package for Raspberry Pi and PC |
 | — | `branding/gen_logo.py` | Generates the Vesper logo + all app icons |
 

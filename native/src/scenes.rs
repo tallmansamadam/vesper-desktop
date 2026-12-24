@@ -1,6 +1,7 @@
 //! Scene presets, ambience mapping and scene application, ported verbatim
 //! from scenes.py. A scene is pure data; palette assignment is re-shuffled
-//! on every application so re-clicking a scene re-mixes the bulbs.
+//! on every application so re-clicking a scene re-mixes the bulbs. A `walls`
+//! scene is the exception: each colour belongs to a place in the room.
 
 use std::sync::Arc;
 
@@ -14,6 +15,10 @@ pub enum Kind {
     White,
     Color,
     Palette,
+    /// Two facing walls of four sconces: 1-4 on one, 5-8 on the other.
+    /// `colors` is [first wall outer pair, inner pair, second wall outer
+    /// pair, inner pair]; a darker colour is a dimmer sconce.
+    Walls,
 }
 
 pub struct Scene {
@@ -35,6 +40,10 @@ const fn color(name: &'static str, pct: f32, rgb: [u8; 3]) -> Scene {
 
 const fn palette(name: &'static str, pct: f32, colors: &'static [[u8; 3]]) -> Scene {
     Scene { name, kind: Kind::Palette, pct, kelvin: 3500, rgb: [255, 255, 255], colors }
+}
+
+const fn walls(name: &'static str, pct: f32, colors: &'static [[u8; 3]]) -> Scene {
+    Scene { name, kind: Kind::Walls, pct, kelvin: 3500, rgb: [255, 255, 255], colors }
 }
 
 pub static SCENES: &[Scene] = &[
@@ -93,6 +102,22 @@ pub static SCENES: &[Scene] = &[
     // For playing horror games: dim enough that the screen stays the brightest
     // thing in the room, in blood red, sickly green and cold moonlight.
     palette("Survival Horror", 14.0, &[[200, 0, 0], [110, 190, 50], [70, 100, 200]]),
+
+    // --- two facing walls (see Kind::Walls) ---------------------------------
+    // Each wall is symmetrical, so it makes no difference which end the
+    // numbering starts from.
+    walls("Horizon", 55.0, &[[255, 60, 30], [255, 150, 40], [45, 35, 130], [100, 60, 180]]),
+    walls("Fire and Ice", 60.0, &[[255, 50, 0], [255, 130, 30], [0, 90, 255], [110, 200, 255]]),
+    walls("Hearth", 42.0, &[[210, 45, 0], [255, 115, 20], [110, 50, 15], [150, 80, 30]]),
+    walls("Movie Night", 16.0, &[[255, 110, 35], [90, 35, 10], [255, 110, 35], [90, 35, 10]]),
+    walls("Dinner Party", 45.0, &[[215, 90, 45], [255, 165, 85], [215, 90, 45], [255, 165, 85]]),
+    walls("Speakeasy", 30.0, &[[0, 130, 75], [255, 140, 40], [0, 130, 75], [255, 140, 40]]),
+    walls("Velvet Lounge", 30.0, &[[130, 0, 70], [225, 30, 60], [90, 0, 130], [170, 20, 120]]),
+    walls("Cathedral", 45.0, &[[190, 0, 40], [255, 170, 50], [20, 50, 205], [255, 170, 50]]),
+    walls("Coral Reef", 58.0, &[[0, 100, 215], [0, 200, 190], [0, 100, 215], [255, 105, 85]]),
+    walls("Wisteria", 50.0, &[[60, 150, 75], [185, 130, 255], [110, 70, 215], [185, 130, 255]]),
+    walls("Vaporwave", 70.0, &[[255, 0, 140], [255, 90, 185], [0, 185, 255], [110, 70, 255]]),
+    walls("Arcade", 75.0, &[[255, 0, 90], [0, 220, 255], [0, 220, 255], [255, 0, 90]]),
 ];
 
 /// The effect a scene starts by itself, for scenes that are about movement.
@@ -136,7 +161,7 @@ fn tint(c: [u8; 3], f: f32) -> [u8; 3] {
 /// Gradient stops for a scene's fallback tile art.
 pub fn tile_stops(sc: &Scene) -> Vec<[u8; 3]> {
     match sc.kind {
-        Kind::Palette => {
+        Kind::Palette | Kind::Walls => {
             let mut v = vec![mul(sc.colors[0], 0.55)];
             v.extend_from_slice(sc.colors);
             v
@@ -168,6 +193,18 @@ pub fn scene_ambience(name: &str) -> &'static str {
         "Bamboo Grove" => "leaves", "Starfall" => "deep_space",
         "Halloween" => "night", "Christmas" => "chimes",
         "Survival Horror" => "drone",
+        "Horizon" => "seagulls",
+        "Fire and Ice" => "fire",
+        "Hearth" => "fire",
+        "Movie Night" => "drone",
+        "Dinner Party" => "cafe",
+        "Speakeasy" => "cafe",
+        "Velvet Lounge" => "warm",
+        "Cathedral" => "chimes",
+        "Coral Reef" => "underwater",
+        "Wisteria" => "wind",
+        "Vaporwave" => "city",
+        "Arcade" => "club",
         _ => "warm",
     }
 }
@@ -205,10 +242,63 @@ fn assignment(colors: &[[u8; 3]], n: usize, shuffle: bool) -> Vec<[u8; 3]> {
     out
 }
 
+/// Split "Den 3" into its room and number.
+fn split_label(label: &str) -> Option<(String, usize)> {
+    let label = label.trim();
+    let stem = label.trim_end_matches(|c: char| c.is_ascii_digit());
+    let number = label[stem.len()..].parse().ok()?;
+    Some((stem.trim().to_lowercase(), number))
+}
+
+/// Which sconce (0-7) each light is, for a `Walls` scene; None is a light on
+/// neither wall. Goes by the number in the name rather than position in the
+/// list, so an unreachable bulb doesn't shift the rest along, and only by the
+/// room with the most numbered lights, so "Skylight 1" isn't taken for
+/// "Den 1". Lights not numbered past 4 are spread over both walls in order.
+fn wall_slots(labels: &[String]) -> Vec<Option<usize>> {
+    let parsed: Vec<_> = labels
+        .iter()
+        .map(|l| split_label(l).filter(|(_, n)| (1..=8).contains(n)))
+        .collect();
+    let size = |room: &str| parsed.iter().flatten().filter(|(r, _)| r == room).count();
+    let room = parsed
+        .iter()
+        .flatten()
+        .filter(|(_, n)| *n > 4)
+        .map(|(r, _)| r.as_str())
+        .max_by_key(|r| size(r));
+    match room {
+        Some(room) if size(room) * 2 >= labels.len() => parsed
+            .iter()
+            .map(|p| p.as_ref().filter(|(r, _)| r == room).map(|(_, n)| n - 1))
+            .collect(),
+        _ => (0..labels.len()).map(|i| Some(i * 8 / labels.len())).collect(),
+    }
+}
+
+/// Colour and brightness for one light of a `Walls` scene. A light on neither
+/// wall takes the first wall's inner colour, held low so the walls lead.
+fn wall_light(sc: &Scene, slot: Option<usize>) -> ([u8; 3], f32) {
+    let (c, level) = match slot {
+        Some(s) => {
+            let inner = matches!(s % 4, 1 | 2) as usize;
+            (sc.colors[s / 4 * 2 + inner], 1.0)
+        }
+        None => (sc.colors[1], 0.4),
+    };
+    let value = c.into_iter().max().unwrap_or(0) as f32 / 255.0;
+    (c, sc.pct * value * level)
+}
+
 pub fn apply_scene(ctrl: &Controller, lights: &[Arc<Light>], sc: &Scene, shuffle: bool) {
     let duration = 800;
     let assign = if sc.kind == Kind::Palette {
         assignment(sc.colors, lights.len(), shuffle)
+    } else {
+        Vec::new()
+    };
+    let slots = if sc.kind == Kind::Walls {
+        wall_slots(&lights.iter().map(|l| l.label()).collect::<Vec<_>>())
     } else {
         Vec::new()
     };
@@ -217,7 +307,59 @@ pub fn apply_scene(ctrl: &Controller, lights: &[Arc<Light>], sc: &Scene, shuffle
             Kind::White => ctrl.set_white(l, sc.pct, sc.kelvin, duration),
             Kind::Color => set_rgb_at(ctrl, l, sc.rgb, sc.pct, duration),
             Kind::Palette => set_rgb_at(ctrl, l, assign[i], sc.pct, duration),
+            Kind::Walls => {
+                let (rgb, pct) = wall_light(sc, slots[i]);
+                set_rgb_at(ctrl, l, rgb, pct, duration);
+            }
         }
         ctrl.set_power(l, true, duration);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn slots(labels: &[&str]) -> Vec<Option<usize>> {
+        wall_slots(&labels.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn numbered_lights_land_on_their_own_sconce() {
+        let got = slots(&["Den 1", "Den 2", "Den 3", "Den 4", "Den 5", "Den 6", "Den 7", "Den 8", "Skylight 1"]);
+        let mut want: Vec<_> = (0..8).map(Some).collect();
+        want.push(None);
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn a_missing_bulb_does_not_shift_the_others() {
+        assert_eq!(slots(&["Den 1", "Den 4", "Den 5", "Den 8"]), [Some(0), Some(3), Some(4), Some(7)]);
+    }
+
+    #[test]
+    fn unnumbered_lights_cover_both_walls() {
+        assert_eq!(slots(&["Desk", "Lamp", "Shelf", "Sofa"]), [Some(0), Some(2), Some(4), Some(6)]);
+        assert_eq!(slots(&["Lamp 1", "Lamp 2"]), [Some(0), Some(4)]);
+        assert!(slots(&[]).is_empty());
+    }
+
+    #[test]
+    fn wall_scenes_are_symmetrical_and_visible() {
+        let mut seen = 0;
+        for sc in SCENES.iter().filter(|s| s.kind == Kind::Walls) {
+            seen += 1;
+            assert_eq!(sc.colors.len(), 4, "{}", sc.name);
+            for wall in [0, 4] {
+                let at = |i: usize| wall_light(sc, Some(wall + i));
+                assert_eq!(at(0), at(3), "{}", sc.name);
+                assert_eq!(at(1), at(2), "{}", sc.name);
+            }
+            for s in 0..8 {
+                let pct = wall_light(sc, Some(s)).1;
+                assert!(pct >= 4.0 && pct <= sc.pct, "{} sconce {}: {pct}%", sc.name, s + 1);
+            }
+        }
+        assert!(seen > 0);
+    }
 }

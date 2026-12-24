@@ -4,3 +4,16 @@
 android: Halloween
 android: Christmas
 android: Survival Horror
+# These also need the "walls" scene kind (wall_slots/wall_light in scenes.rs).
+android: Horizon
+android: Fire and Ice
+android: Hearth
+android: Movie Night
+android: Dinner Party
+android: Speakeasy
+android: Velvet Lounge
+android: Cathedral
+android: Coral Reef
+android: Wisteria
+android: Vaporwave
+android: Arcade

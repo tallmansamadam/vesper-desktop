@@ -1,5 +1,6 @@
 """
-gen_scene_tiles.py - Draw the Halloween, Christmas and Survival Horror tiles.
+gen_scene_tiles.py - Draw the Halloween, Christmas and Survival Horror tiles,
+and one for each two-wall scene.
 
 Original artwork, drawn here rather than fetched (compare fetch_photos.py), so
 it can be redistributed with the app. Each is painted large and scaled down
@@ -13,6 +14,8 @@ import os
 import random
 
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
+
+from scenes import SCENES, wall_light
 
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "images")
 W, H = 1216, 672          # painted size
@@ -233,7 +236,50 @@ def survival_horror():
     finish(im, "survival_horror")
 
 
+def two_walls(scene):
+    """The room itself, seen from one end: each sconce throws its real colour."""
+    far_l, far_r, top, bottom = 440, 776, 210, 400     # the end wall
+    im = Image.new("RGB", (W, H), (9, 9, 13))
+    d = ImageDraw.Draw(im)
+    left = [(0, -60), (far_l, top), (far_l, bottom), (0, 640)]
+    right = [(W - x, y) for x, y in left]
+    floor = [(0, 640), (far_l, bottom), (far_r, bottom), (W, 640), (W, H), (0, H)]
+    d.polygon(left, fill=(30, 29, 35))
+    d.polygon(right, fill=(30, 29, 35))
+    d.rectangle((far_l, top, far_r, bottom), fill=(20, 20, 26))
+    d.polygon(floor, fill=(16, 14, 17))
+
+    sconces = []
+    for slot in range(8):
+        rgb, pct = wall_light(scene, slot)
+        # Relative levels only: a dim scene should still have a readable tile.
+        level = 0.35 + 0.65 * pct / scene["pct"]
+        x, s = [(80, 1.0), (215, 0.74), (322, 0.54), (402, 0.40)][slot % 4]
+        hue = tuple(int(v * 255 / max(rgb) * level) for v in rgb)
+        sconces.append((x if slot < 4 else W - x, s, hue))
+
+    light = Image.new("RGB", (W, H))
+    for x, s, c in sconces:
+        def beams(g):
+            g.polygon([(x, 290), (x - 95 * s, 290 - 330 * s), (x + 95 * s, 290 - 330 * s)], fill=c)
+            g.polygon([(x, 290), (x - 95 * s, 290 + 330 * s), (x + 95 * s, 290 + 330 * s)], fill=c)
+        light = glow(light, beams, 26 * s, 1.1)
+        light = glow(light, lambda g: disc(g, x, 290, 105 * s, c), 48 * s, 0.9)
+    im = ImageChops.screen(im, light)
+    # a soft reflection down the floorboards
+    im = glow(im, lambda g: [g.ellipse((x - 150 * s, 290 + 330 * s, x + 150 * s, 290 + 410 * s),
+                                       fill=tuple(v // 2 for v in c)) for x, s, c in sconces], 34)
+    d = ImageDraw.Draw(im)
+    for x, s, c in sconces:
+        d.rounded_rectangle((x - 13 * s, 290 - 38 * s, x + 13 * s, 290 + 38 * s), 8 * s,
+                            fill=tuple(int(v + (255 - v) * 0.6) for v in c))
+    finish(im, scene["name"].lower().replace(" ", "_"))
+
+
 if __name__ == "__main__":
     halloween()
     christmas()
     survival_horror()
+    for sc in SCENES:
+        if sc["kind"] == "walls":
+            two_walls(sc)
