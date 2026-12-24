@@ -36,22 +36,22 @@ of his work, so don't feed these to an image generator.
 | Tile | Artwork |
 |---|---|
 | Snow | ["Episode 24"](https://www.peppercarrot.com/en/viewer/wallpapers__2017-12-08_Episode-24_by-David-Revoy.html) by David Revoy |
-| Halloween | ["Scene for Spritely project"](https://www.peppercarrot.com/en/viewer/misc__2020-10-31_Scene_for-Spritely-project_by-David-Revoy.html) by David Revoy, based on characters by Christine Lemmer Webber, Spritely project |
+| Halloween | ["The Witches of Chaosah"](https://www.peppercarrot.com/en/webcomic/ep11_The-Witches-of-Chaosah.html), an episode of Pepper&Carrot, by David Revoy |
 | Christmas | ["Unity tree"](https://www.peppercarrot.com/en/viewer/wallpapers__2019-12-09_Unity-tree_by-David-Revoy.html) by David Revoy |
 | Horizon | ["Komona sunset dark"](https://www.peppercarrot.com/en/viewer/wallpapers__2018-06-03_Komona-sunset-dark_by-David-Revoy.html) by David Revoy |
-| Fire and Ice | ["Discuss with the dragon"](https://www.peppercarrot.com/en/viewer/misc__2022-10-25_Discuss-with-the-dragon_by-David-Revoy.html) by David Revoy |
-| Hearth | ["Holidays"](https://www.peppercarrot.com/en/viewer/misc__2021-12-24_holidays_by-David-Revoy.html) by David Revoy |
-| Movie Night | ["Pepper at Capitole du Libre 2023"](https://www.peppercarrot.com/en/viewer/misc__2023-11-15_Pepper-at-Capitole-du-Libre-2023_by-David-Revoy.html) by David Revoy |
-| Dinner Party | ["Ten Years Anniversary"](https://www.peppercarrot.com/en/viewer/artworks__2024-05-05_Ten-Years-Anniversary_by-David-Revoy.html) by David Revoy |
-| Speakeasy | ["A Drink Alone"](https://www.peppercarrot.com/en/viewer/misc__2025-05-05_A-Drink-Alone_by-David-Revoy.html) by David Revoy |
-| Velvet Lounge | ["Saffron steampunk clothes"](https://www.peppercarrot.com/en/viewer/artworks__2020-05-09_Saffron-steampunk-clothes_by-David-Revoy.html) by David Revoy |
-| Vaporwave | ["Lofi Cyberpunk"](https://www.peppercarrot.com/en/viewer/misc__2021-09-29_Lofi_Cyberpunk_by_David-Revoy_by-David-Revoy.html) by David Revoy |
+| Fire and Ice | ["The Knighting of Shichimi"](https://www.peppercarrot.com/en/webcomic/ep34_The-Knighting-of-Shichimi.html), an episode of Pepper&Carrot, by David Revoy |
+| Hearth | ["Sintel 10 years Bday"](https://www.peppercarrot.com/en/viewer/misc__2020-10-01_Sintel-10-years-Bday_by-David-Revoy.html) by David Revoy |
+| Movie Night | ["Coriander's Invention"](https://www.peppercarrot.com/en/webcomic/ep27_Coriander-s-Invention.html), an episode of Pepper&Carrot, by David Revoy |
+| Dinner Party | ["The Tavern"](https://www.peppercarrot.com/en/webcomic/ep39_The-Tavern.html), an episode of Pepper&Carrot, by David Revoy |
+| Speakeasy | ["The Tavern"](https://www.peppercarrot.com/en/webcomic/ep39_The-Tavern.html), an episode of Pepper&Carrot, by David Revoy |
+| Velvet Lounge | ["Coriander's Invention"](https://www.peppercarrot.com/en/webcomic/ep27_Coriander-s-Invention.html), an episode of Pepper&Carrot, by David Revoy |
+| Cathedral | ["The Festivities"](https://www.peppercarrot.com/en/webcomic/ep28_The-Festivities.html), an episode of Pepper&Carrot, by David Revoy |
 
 ### By others
 
 | Tile | Image | Licence |
 |---|---|---|
-| Cathedral | ["Sainte-Chapelle interior"](https://www.flickr.com/photos/51668926@N00/22578813079) by ruffin_ready | [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) |
-| Wisteria | ["Japanese wisteria"](https://www.flickr.com/photos/13910409@N05/4616630179) by TANAKA Juuyoh (田中十洋) | [CC BY 2.0](https://creativecommons.org/licenses/by/2.0/) |
-| Coral Reef | ["A coral reef in the Red Sea"](https://commons.wikimedia.org/wiki/File:A_coral_reef_in_the_Red_Sea._Colour_line_block._Wellcome_V0022831.jpg), Wellcome Collection | [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) |
-| Arcade | ["DFC 0847"](https://commons.wikimedia.org/wiki/File:DFC_0847_A_person_stands_at_a_claw_machine_in_a_dimly_lit_arcade_surrounded_by_colorful_glowing_game_cabinets_and_neon_lights.jpg) by PattayaPatrol | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/); `images/arcade.png` is under the same licence |
+| Wisteria | ["Inside Kameido Tenjin Shrine"](https://commons.wikimedia.org/wiki/File:100_views_edo_057.jpg) by Utagawa Hiroshige, 1856 | Public domain |
+| Coral Reef | ["Underwater World Pixel Background"](https://opengameart.org/content/underwater-world-pixel-background) by CraftPix.net | [OGA-BY 3.0](https://static.opengameart.org/OGA-BY-3.0.txt) |
+| Vaporwave | ["Retrowave vector background"](https://opengameart.org/content/retrowave-vector-background) by theidiotmachine | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) |
+| Arcade | ["Warped City"](https://opengameart.org/content/warped-city) by ansimuz | [CC0](https://creativecommons.org/publicdomain/zero/1.0/) |

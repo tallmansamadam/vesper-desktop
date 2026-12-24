@@ -1,8 +1,8 @@
 """
 fetch_art.py - Rebuild the scene tiles made from openly licensed artwork.
 
-Unlike the fan art fetch_photos.py finds, every image here is under a Creative
-Commons licence that allows redistribution with credit. Titles, artists and
+Unlike the fan art fetch_photos.py finds, every image here is public domain or
+under a licence that allows redistribution with credit. Titles, artists and
 licences are in CREDITS.md: update it whenever a picture changes.
 
 The pictures are only cropped, scaled down and darkened along the bottom so the
@@ -23,30 +23,33 @@ from gen_scene_tiles import H, W, finish
 
 UA = {"User-Agent": "vesper-tile-art/1.0"}
 REVOY = "https://www.peppercarrot.com/0_sources/0ther/%s_by-David-Revoy.jpg"
-FLICKR = "https://live.staticflickr.com/"
-COMMONS = "https://thumb.wikimedia.org/wikipedia/commons/thumb/"
-_ARCADE = ("DFC_0847_A_person_stands_at_a_claw_machine_in_a_dimly_lit_arcade_surrounded_by"
-           "_colorful_glowing_game_cabinets_and_neon_lights.jpg")
-_REEF = "A_coral_reef_in_the_Red_Sea._Colour_line_block._Wellcome_V0022831.jpg"
+OGA = "https://opengameart.org/sites/default/files/"
+
+
+def comic(episode, page=""):
+    """A text-free page of David Revoy's Pepper&Carrot, or the cover."""
+    return ("https://www.peppercarrot.com/0_sources/%s/low-res/gfx-only/gfx_Pepper-and-Carrot_by-David-Revoy_E%s%s.jpg"
+            % (episode, episode[2:4], page))
+
 
 # tile name: (image, crop left, crop top, crop width), as fractions of the
 # image's width, height and width. The crop's height follows from the tile shape.
 ART = {
     "snow": (REVOY % "wallpapers/low-res/2017-12-08_Episode-24", 0.06, 0.02, 0.94),
-    "halloween": (REVOY % "misc/low-res/2020-10-31_Scene_for-Spritely-project", 0.14, 0.10, 0.76),
+    "halloween": (comic("ep11_The-Witches-of-Chaosah"), 0.0, 0.08, 1.0),
     "christmas": (REVOY % "wallpapers/low-res/2019-12-09_Unity-tree", 0.0, 0.14, 1.0),
     "horizon": (REVOY % "wallpapers/low-res/2018-06-03_Komona-sunset-dark", 0.0, 0.12, 1.0),
-    "fire_and_ice": (REVOY % "misc/low-res/2022-10-25_Discuss-with-the-dragon", 0.12, 0.0, 0.88),
-    "hearth": (REVOY % "misc/low-res/2021-12-24_holidays", 0.0, 0.0, 1.0),
-    "movie_night": (REVOY % "misc/low-res/2023-11-15_Pepper-at-Capitole-du-Libre-2023", 0.02, 0.0, 0.97),
-    "dinner_party": (REVOY % "artworks/low-res/2024-05-05_Ten-Years-Anniversary", 0.0, 0.09, 1.0),
-    "speakeasy": (REVOY % "misc/low-res/2025-05-05_A-Drink-Alone", 0.0, 0.16, 1.0),
-    "velvet_lounge": (REVOY % "artworks/low-res/2020-05-09_Saffron-steampunk-clothes", 0.0, 0.0, 1.0),
-    "vaporwave": (REVOY % "misc/low-res/2021-09-29_Lofi_Cyberpunk_by_David-Revoy", 0.0, 0.05, 1.0),
-    "cathedral": (FLICKR + "606/22578813079_ba176e8070_b.jpg", 0.0, 0.12, 1.0),
-    "wisteria": (FLICKR + "4018/4616630179_1fc8345b52_b.jpg", 0.0, 0.0, 1.0),
-    "coral_reef": (COMMONS + "6/63/" + _REEF + "/1280px-" + _REEF, 0.07, 0.13, 0.86),
-    "arcade": (COMMONS + "a/a9/" + _ARCADE + "/1280px-" + _ARCADE, 0.0, 0.05, 1.0),
+    "fire_and_ice": (comic("ep34_The-Knighting-of-Shichimi", "P01"), 0.045, 0.036, 0.91),
+    "hearth": (REVOY % "misc/low-res/2020-10-01_Sintel-10-years-Bday", 0.0, 0.0, 1.0),
+    "movie_night": (comic("ep27_Coriander-s-Invention", "P06"), 0.05, 0.505, 0.90),
+    "dinner_party": (comic("ep39_The-Tavern", "P11"), 0.045, 0.575, 0.91),
+    "speakeasy": (comic("ep39_The-Tavern", "P10"), 0.235, 0.57, 0.71),
+    "velvet_lounge": (comic("ep27_Coriander-s-Invention", "P04"), 0.045, 0.036, 0.55),
+    "cathedral": (comic("ep28_The-Festivities", "P01"), 0.26, 0.27, 0.68),
+    "coral_reef": (OGA + "orig_3.png", 0.0, 0.0, 1.0),
+    "wisteria": ("https://upload.wikimedia.org/wikipedia/commons/a/a3/100_views_edo_057.jpg", 0.07, 0.30, 0.78),
+    "vaporwave": (OGA + "sunset1_0.png", 0.0, 0.0, 1.0),
+    "arcade": (OGA + "cover_21.png", 0.15, 0.615, 0.55),
 }
 
 

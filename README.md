@@ -126,7 +126,7 @@ gitignored.
 | — | `art.py` `fetch_photos.py` | Gradient art + scene photo fetching (asset tooling) |
 | — | `ambience.py` | Synthesises the audio loops in `audio/` |
 | — | `gen_scene_tiles.py` | Draws the Survival Horror tile |
-| — | `fetch_art.py` | Rebuilds the Snow, holiday and two-wall tiles from Creative Commons art (see [CREDITS.md](CREDITS.md)) |
+| — | `fetch_art.py` | Rebuilds the Snow, holiday and two-wall tiles from openly licensed art (see [CREDITS.md](CREDITS.md)) |
 | `packaging/linux/` | — | Debian package for Raspberry Pi and PC |
 | — | `branding/gen_logo.py` | Generates the Vesper logo + all app icons |
 
