@@ -125,7 +125,8 @@ gitignored.
 | `native/src/ambience.rs` | GUI's `Ambience` | Audio loops (rodio / VLC) |
 | — | `art.py` `fetch_photos.py` | Gradient art + scene photo fetching (asset tooling) |
 | — | `ambience.py` | Synthesises the audio loops in `audio/` |
-| — | `gen_scene_tiles.py` | Draws the Halloween, Christmas, Survival Horror and two-wall tiles |
+| — | `gen_scene_tiles.py` | Draws the Survival Horror tile and the holiday scenery |
+| — | `gen_anime_tiles.py` | Draws the anime tiles for the two-wall and holiday scenes |
 | `packaging/linux/` | — | Debian package for Raspberry Pi and PC |
 | — | `branding/gen_logo.py` | Generates the Vesper logo + all app icons |
 
