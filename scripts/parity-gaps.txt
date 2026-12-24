@@ -1,0 +1,6 @@
+# Scenes a platform deliberately lacks for now. Format:  platform: Scene Name
+# Android needs a release tier (lib/tier.dart) and per-scene art/audio before
+# these can be ported; delete each line when the scene lands there.
+android: Halloween
+android: Christmas
+android: Survival Horror

@@ -1,0 +1,12 @@
+name: scene parity
+on: [push, pull_request]
+jobs:
+  parity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.x" }
+      # Rust <-> Python here; Android lives in the private vesper-mobile repo
+      # and is checked locally by the Claude hook and the pre-commit hook.
+      - run: python scripts/check_parity.py

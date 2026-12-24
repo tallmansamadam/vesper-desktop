@@ -1,0 +1,6 @@
+#!/bin/sh
+# Refuse commits that make the platforms' scene data disagree.
+# Enable once per clone:  git config core.hooksPath .githooks
+root=$(git rev-parse --show-toplevel)
+py=$(command -v python3 || command -v python) || exit 0
+exec "$py" "$root/scripts/check_parity.py"

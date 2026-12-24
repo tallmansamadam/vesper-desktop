@@ -10,3 +10,4 @@ branding/_filmstrip.png
 
 # Built packages (packaging/linux)
 /dist/
+.claude/.vesper-sync-pending.json

@@ -29,6 +29,7 @@ from lifx_lan import rgb_to_hsbk
 
 # Approximate RGB tints for white colour temperatures, used for tile art.
 _WHITE_TINTS = {
+    2100: (255, 176, 112),
     2700: (255, 197, 143),
     3200: (255, 214, 170),
     4800: (255, 241, 224),

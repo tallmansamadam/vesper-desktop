@@ -107,6 +107,7 @@ pub fn scene_motion(name: &str) -> Option<Mode> {
 /// Approximate RGB tints for white colour temperatures (tile art).
 fn white_tint(kelvin: u16) -> [u8; 3] {
     match kelvin {
+        2100 => [255, 176, 112],
         2700 => [255, 197, 143],
         3200 => [255, 214, 170],
         4800 => [255, 241, 224],

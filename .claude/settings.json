@@ -1,0 +1,25 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|MultiEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'command -v python3 >/dev/null 2>&1 && exec python3 \"$@\" || exec python \"$@\"' _ \"$CLAUDE_PROJECT_DIR/.claude/hooks/vesper_sync.py\" post"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh -c 'command -v python3 >/dev/null 2>&1 && exec python3 \"$@\" || exec python \"$@\"' _ \"$CLAUDE_PROJECT_DIR/.claude/hooks/vesper_sync.py\" stop"
+          }
+        ]
+      }
+    ]
+  }
+}
