@@ -42,10 +42,12 @@ native\target\release\vesper.exe     # native
 python lifx_gui.py                   # python original
 ```
 
-### Raspberry Pi and Debian
+### Raspberry Pi, Debian and Linux Mint
 
-Vesper runs on 64-bit Raspberry Pi OS / Debian 12 (Bookworm) or newer. Build
-the package on any machine with Docker:
+Vesper runs on 64-bit Raspberry Pi OS / Debian 12 (Bookworm) or newer, and on
+Linux Mint 21 or newer. Ready-made packages are on the
+[releases page](https://github.com/tallmansamadam/vesper-desktop/releases):
+`arm64` for a Pi, `amd64` for a PC. Or build one on any machine with Docker:
 
 ```sh
 docker buildx build -f packaging/linux/Dockerfile --output dist .
@@ -68,7 +70,7 @@ vesper --apply "Survival Horror"  # apply a scene ("All Off" also works)
 What differs from Windows: closing the window quits (schedules still fire,
 through systemd user timers); screen sync reads the screen with `grim` on
 Wayland; Music uses `parec` from `pulseaudio-utils`; and the global hotkeys
-need an X11 session (Raspberry Pi OS uses Wayland by default). For an ordinary Debian PC, add
+need an X11 session (Raspberry Pi OS uses Wayland by default). For an ordinary PC, add
 `--build-arg ARCH=amd64` to the build.
 
 Hit **Discover**. Lights from every brand appear together, each card tagged with

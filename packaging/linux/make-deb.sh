@@ -24,6 +24,8 @@ install -Dm644 CREDITS.md $root/usr/share/doc/vesper/CREDITS.md
 mkdir -p $root/DEBIAN
 # The window-system libraries are loaded at run time, so nothing would notice
 # them missing until the window failed to open: name them all.
+# libasound2 needs a version: on Ubuntu 24.04 and Linux Mint 22 the OSS stand-in
+# liboss4-salsa-asound2 also provides the bare name, and Vesper can't start on it.
 cat > $root/DEBIAN/control <<CONTROL
 Package: vesper
 Version: $version
@@ -32,7 +34,7 @@ Maintainer: tallmansamadam <tallmansamadam@users.noreply.github.com>
 Section: utils
 Priority: optional
 Installed-Size: $(du -sk $root/usr | cut -f1)
-Depends: libc6 (>= 2.36), libgcc-s1, libssl3 | libssl3t64, libasound2 | libasound2t64, libegl1, libgl1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxrandr2, ca-certificates
+Depends: libc6 (>= 2.35), libgcc-s1, libssl3 | libssl3t64, libasound2t64 | libasound2 (>= 1.2), libegl1, libgl1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libwayland-cursor0, libwayland-egl1, libx11-6, libx11-xcb1, libxcb1, libxcursor1, libxi6, libxrandr2, ca-certificates
 Recommends: grim, pulseaudio-utils
 Homepage: https://github.com/tallmansamadam/vesper-desktop
 Description: Smart light controller for your local network
