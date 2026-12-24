@@ -108,8 +108,10 @@ SCENES = [
      "colors": [(60, 45, 135), (120, 70, 185), (45, 65, 150)]},
     {"name": "Autumn",    "kind": "palette", "pct": 55,
      "colors": [(220, 90, 20), (200, 40, 20), (240, 170, 40)]},
-    {"name": "Snow",      "kind": "palette", "pct": 55,
-     "colors": [(180, 210, 255), (140, 180, 235), (220, 235, 255)]},
+    # Northern lights over snow. Dim, for a day when little light comes in.
+    {"name": "Snow",      "kind": "palette", "pct": 38,
+     "colors": [(60, 125, 255), (130, 70, 255), (190, 220, 255),
+                (185, 135, 255), (70, 205, 225)]},
 
     # --- places, not just palettes -----------------------------------------
     {"name": "Fireflies", "kind": "palette", "pct": 22,
@@ -234,7 +236,7 @@ QUERIES = {
     "Moonlight":   "moonlight",
     "Twilight":    "dusk sky",
     "Autumn":      "autumn leaves",
-    "Snow":        "snow winter",
+    "Snow":        "snow aurora",
     "Fireflies":   "fireflies",
     "Onsen":       "hot spring",
     "Shrine":      "torii shrine",

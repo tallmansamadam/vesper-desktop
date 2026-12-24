@@ -1,6 +1,8 @@
 """
-gen_scene_tiles.py - Draw the Survival Horror tile, and the scenery behind the
-Halloween and Christmas ones (gen_anime_tiles.py adds the characters).
+gen_scene_tiles.py - Draw the Survival Horror tile.
+
+halloween() and christmas() return drawn scenery the app no longer uses; those
+tiles now come from fetch_art.py, which shares finish() with this file.
 
 Original artwork, drawn here rather than fetched (compare fetch_photos.py), so
 it can be redistributed with the app. Each is painted large and scaled down

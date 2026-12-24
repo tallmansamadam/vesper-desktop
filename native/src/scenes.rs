@@ -84,7 +84,10 @@ pub static SCENES: &[Scene] = &[
     white("Moonlight", 28.0, 8000),
     palette("Twilight", 50.0, &[[60, 45, 135], [120, 70, 185], [45, 65, 150]]),
     palette("Autumn", 55.0, &[[220, 90, 20], [200, 40, 20], [240, 170, 40]]),
-    palette("Snow", 55.0, &[[180, 210, 255], [140, 180, 235], [220, 235, 255]]),
+    // Northern lights over snow. Dim, for a day when little light comes in.
+    palette("Snow", 38.0, &[
+        [60, 125, 255], [130, 70, 255], [190, 220, 255], [185, 135, 255], [70, 205, 225],
+    ]),
 
     // --- places, not just palettes ------------------------------------------
     palette("Fireflies", 22.0, &[[190, 255, 90], [120, 200, 60], [40, 70, 40]]),
